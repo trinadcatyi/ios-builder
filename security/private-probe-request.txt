@@ -1,1 +1,1 @@
-Private integration smoke test request 001
+Private integration smoke test request 002 - credential configured
