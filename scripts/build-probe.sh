@@ -20,15 +20,10 @@ fi
 chmod 755 "$APP/IPAProbe"
 xcrun lipo "$APP/IPAProbe" -verify_arch arm64
 xcrun vtool -show-build "$APP/IPAProbe" | tee "$STAGE/build-metadata.txt"
-grep -Eq 'platform[[:space:]]+IOS[[:space:]]* "$STAGE/build-metadata.txt"
+grep -Eq '^[[:space:]]*platform[[:space:]]+IOS[[:space:]]*$' "$STAGE/build-metadata.txt"
 rm -f "$ROOT/dist/IPAProbe.ipa"
 (cd "$STAGE" && /usr/bin/zip -qry "$ROOT/dist/IPAProbe.ipa" Payload)
-unzip -t "$ROOT/dist/IPAProbe.ipa"
-(cd "$ROOT/dist" && shasum -a 256 IPAProbe.ipa > IPAProbe.ipa.sha256)
-echo "Unsigned ARM64 device IPA packaged."
- "$STAGE/build-metadata.txt"
-rm -f "$ROOT/dist/IPAProbe.ipa"
-(cd "$STAGE" && /usr/bin/zip -qry "$ROOT/dist/IPAProbe.ipa" Payload)
+test -s "$ROOT/dist/IPAProbe.ipa"
 unzip -t "$ROOT/dist/IPAProbe.ipa"
 (cd "$ROOT/dist" && shasum -a 256 IPAProbe.ipa > IPAProbe.ipa.sha256)
 echo "Unsigned ARM64 device IPA packaged."
