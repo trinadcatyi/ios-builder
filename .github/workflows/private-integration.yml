@@ -1,0 +1,86 @@
+name: Private source integration test
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'security/private-probe-request.txt'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: private-integration-test
+  cancel-in-progress: true
+
+jobs:
+  smoke:
+    if: github.repository == 'trinadcatyi/ios-builder' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.actor == github.repository_owner)
+    runs-on: macos-26
+    timeout-minutes: 10
+    steps:
+      - name: Checkout trusted build harness
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Download only the synthetic integration fixture
+        env:
+          PRIVATE_SOURCE_TOKEN: ${{ secrets.PRIVATE_SOURCE_TOKEN }}
+          PRIVATE_FIXTURE_COMMIT: d4e774e73049e76d6ea132dca6eb069afd18284b
+        run: |
+          set -euo pipefail
+          umask 077
+          if [ -z "$PRIVATE_SOURCE_TOKEN" ]; then
+            echo "::error::Private source test credential is not configured."
+            exit 1
+          fi
+          tmp="$(mktemp)"
+          trap 'rm -f "$tmp"' EXIT
+          printf 'header = "Authorization: Bearer %s"\n' "$PRIVATE_SOURCE_TOKEN" | curl --config - \
+            --silent --fail --max-time 30 --proto '=https' \
+            --header 'Accept: application/vnd.github.raw+json' \
+            --header 'X-GitHub-Api-Version: 2022-11-28' \
+            --output "$tmp" \
+            "https://api.github.com/repos/trinadcatyi/ios-private/contents/IntegrationProbe/main.m?ref=$PRIVATE_FIXTURE_COMMIT"
+          test -s "$tmp"
+          grep -Fq 'Private module loaded successfully' "$tmp"
+          cp "$tmp" Probe/main.m
+          echo "Private synthetic fixture retrieved."
+      - name: Compile private test without printing source or diagnostics
+        run: |
+          set -euo pipefail
+          umask 077
+          logfile="$(mktemp)"
+          trap 'rm -f "$logfile"' EXIT
+          if ! bash scripts/build-probe.sh > "$logfile" 2>&1; then
+            echo "::error::Private fixture compilation failed (diagnostics withheld)."
+            exit 1
+          fi
+          echo "Native ARM64 test compiled and validated."
+      - name: Encrypt and remove plaintext IPA
+        run: |
+          set -euo pipefail
+          umask 077
+          OPENSSL="$(brew --prefix openssl@3)/bin/openssl"
+          expected="CF:43:4A:90:24:1E:68:F5:3A:A5:CB:DD:65:73:9A:52:E7:29:73:5F:FE:90:B9:8B:E9:B0:26:96:0D:EA:2F:A4"
+          actual="$("$OPENSSL" x509 -in security/recipient.pem -noout -fingerprint -sha256 | cut -d= -f2)"
+          test "$actual" = "$expected"
+          "$OPENSSL" x509 -in security/recipient.pem -checkend 0 -noout
+          "$OPENSSL" cms -encrypt -binary -aes-256-gcm \
+            -in dist/IPAProbe.ipa -outform DER -out dist/PrivateProbe.ipa.cms \
+            -recip security/recipient.pem -keyopt rsa_padding_mode:oaep -keyopt rsa_oaep_md:sha256
+          test -s dist/PrivateProbe.ipa.cms
+          rm -f dist/IPAProbe.ipa dist/IPAProbe.ipa.sha256 Probe/main.m
+          (cd dist && shasum -a 256 PrivateProbe.ipa.cms > PrivateProbe.ipa.cms.sha256)
+      - name: Upload encrypted result only
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: PrivateProbe-encrypted-arm64
+          path: |
+            dist/PrivateProbe.ipa.cms
+            dist/PrivateProbe.ipa.cms.sha256
+          retention-days: 1
+          if-no-files-found: error
+      - name: Clean transient files
+        if: always()
+        run: rm -f Probe/main.m dist/IPAProbe.ipa dist/IPAProbe.ipa.sha256
