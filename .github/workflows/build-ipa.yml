@@ -1,4 +1,4 @@
-name: Build unsigned iOS IPA
+name: Build encrypted unsigned iOS IPA
 on:
   workflow_dispatch:
   push:
@@ -6,6 +6,7 @@ on:
     paths:
       - 'Probe/**'
       - 'scripts/build-probe.sh'
+      - 'security/recipient.pem'
       - '.github/workflows/build-ipa.yml'
 
 permissions:
@@ -17,22 +18,41 @@ concurrency:
 
 jobs:
   build:
-    if: github.repository == 'trinadcatyi/ios-builder'
+    if: github.repository == 'trinadcatyi/ios-builder' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.actor == github.repository_owner)
     runs-on: macos-26
     timeout-minutes: 10
     steps:
-      - name: Checkout
+      - name: Checkout trusted branch
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
+      - name: Check encryption recipient
+        run: |
+          set -euo pipefail
+          OPENSSL="$(brew --prefix openssl@3)/bin/openssl"
+          expected="CF:43:4A:90:24:1E:68:F5:3A:A5:CB:DD:65:73:9A:52:E7:29:73:5F:FE:90:B9:8B:E9:B0:26:96:0D:EA:2F:A4"
+          actual="$("$OPENSSL" x509 -in security/recipient.pem -noout -fingerprint -sha256 | cut -d= -f2)"
+          test "$actual" = "$expected"
+          "$OPENSSL" x509 -in security/recipient.pem -checkend 0 -noout
       - name: Build and verify unsigned iPhone IPA
         run: bash scripts/build-probe.sh
-      - name: Upload public test IPA
+      - name: Encrypt IPA before artifact upload (AES-256-GCM)
+        run: |
+          set -euo pipefail
+          OPENSSL="$(brew --prefix openssl@3)/bin/openssl"
+          umask 077
+          "$OPENSSL" cms -encrypt -binary -aes-256-gcm \
+            -in dist/IPAProbe.ipa -outform DER -out dist/IPAProbe.ipa.cms \
+            -recip security/recipient.pem -keyopt rsa_padding_mode:oaep -keyopt rsa_oaep_md:sha256
+          test -s dist/IPAProbe.ipa.cms
+          rm -f dist/IPAProbe.ipa dist/IPAProbe.ipa.sha256
+          (cd dist && shasum -a 256 IPAProbe.ipa.cms > IPAProbe.ipa.cms.sha256)
+      - name: Upload encrypted test IPA only
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: IPAProbe-unsigned-arm64
+          name: IPAProbe-encrypted-arm64
           path: |
-            dist/IPAProbe.ipa
-            dist/IPAProbe.ipa.sha256
+            dist/IPAProbe.ipa.cms
+            dist/IPAProbe.ipa.cms.sha256
           retention-days: 1
           if-no-files-found: error
