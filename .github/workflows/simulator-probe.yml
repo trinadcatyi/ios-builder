@@ -1,0 +1,94 @@
+name: iOS Simulator smoke test
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/simulator-probe.yml'
+permissions:
+  contents: read
+concurrency:
+  group: simulator-probe
+  cancel-in-progress: true
+jobs:
+  simulator:
+    if: github.repository == 'trinadcatyi/ios-builder' && github.ref == 'refs/heads/main'
+    runs-on: macos-26
+    timeout-minutes: 12
+    steps:
+      - name: Checkout public demo
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify Xcode and choose available iPhone Simulator
+        run: |
+          set -euo pipefail
+          sw_vers
+          uname -m
+          xcodebuild -version
+          xcrun --sdk iphonesimulator --show-sdk-version
+          xcrun simctl list runtimes available
+          xcrun simctl list devices available -j > "$RUNNER_TEMP/available-devices.json"
+          python3 - <<'PY'
+          import json, os, re
+          with open(os.environ["RUNNER_TEMP"] + "/available-devices.json") as f:
+              groups = json.load(f)["devices"]
+          choices = []
+          for runtime, devices in groups.items():
+              if ".iOS-" not in runtime:
+                  continue
+              version = tuple(map(int, re.findall(r"\d+", runtime.rsplit(".iOS-", 1)[1])))
+              for d in devices:
+                  if d.get("isAvailable") and d["name"].startswith("iPhone"):
+                      choices.append((version, d["name"], d["udid"], runtime))
+          if not choices:
+              raise SystemExit("No available iPhone Simulator runtime")
+          selected = max(choices)
+          print("Selected:", selected[1], selected[3])
+          with open(os.environ["GITHUB_ENV"], "a") as f:
+              f.write("SIM_UDID=" + selected[2] + "\n")
+          PY
+      - name: Build ARM64 iOS Simulator app
+        run: |
+          set -euo pipefail
+          APP="$RUNNER_TEMP/IPAProbe.app"
+          mkdir -p "$APP"
+          cp Probe/Info.plist "$APP/Info.plist"
+          /usr/libexec/PlistBuddy -c 'Set :CFBundleSupportedPlatforms:0 iPhoneSimulator' "$APP/Info.plist"
+          /usr/bin/plutil -lint "$APP/Info.plist"
+          SDK="$(xcrun --sdk iphonesimulator --show-sdk-path)"
+          xcrun --sdk iphonesimulator clang -target arm64-apple-ios15.0-simulator -isysroot "$SDK" -fobjc-arc -Os -framework UIKit -framework Foundation Probe/main.m -o "$APP/IPAProbe"
+          codesign --force --sign - "$APP"
+          xcrun vtool -show-build "$APP/IPAProbe" | tee "$RUNNER_TEMP/sim-platform.txt"
+          grep -Eq '^[[:space:]]*platform[[:space:]]+IOSSIMULATOR[[:space:]]*$' "$RUNNER_TEMP/sim-platform.txt"
+      - name: Boot iPhone Simulator
+        run: |
+          set -euo pipefail
+          xcrun simctl boot "$SIM_UDID" || true
+          xcrun simctl bootstatus "$SIM_UDID" -b
+      - name: Install launch and capture public demo
+        run: |
+          set -euo pipefail
+          xcrun simctl install "$SIM_UDID" "$RUNNER_TEMP/IPAProbe.app"
+          result="$(xcrun simctl launch "$SIM_UDID" com.trinadcatyi.ipaprobe)"
+          echo "$result"
+          pid="$(printf '%s\n' "$result" | awk -F ': ' 'END {print $NF}')"
+          [[ "$pid" =~ ^[0-9]+$ ]]
+          sleep 5
+          kill -0 "$pid"
+          mkdir -p simulator-result
+          xcrun simctl io "$SIM_UDID" screenshot simulator-result/IPAProbe-simulator.png
+          test -s simulator-result/IPAProbe-simulator.png
+          file simulator-result/IPAProbe-simulator.png
+          echo "Simulator installed and launched the demo; process remained alive."
+      - name: Upload public demo screenshot
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: IPAProbe-simulator-screenshot
+          path: simulator-result/IPAProbe-simulator.png
+          retention-days: 1
+          if-no-files-found: error
+      - name: Shut down simulator
+        if: always()
+        run: |
+          if [ -n "${SIM_UDID:-}" ]; then xcrun simctl shutdown "$SIM_UDID" || true; fi
