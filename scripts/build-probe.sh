@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+umask 077
 cd "$(dirname "$0")/.."
 ROOT="$PWD"
 STAGE="$(mktemp -d)"
@@ -12,10 +13,15 @@ echo "iPhoneOS SDK: $(xcrun --sdk iphoneos --show-sdk-version)"
 /usr/bin/plutil -lint Probe/Info.plist
 cp Probe/Info.plist "$APP/Info.plist"
 xcrun --sdk iphoneos clang -arch arm64 -miphoneos-version-min=15.0 \
-  -isysroot "$SDK" -fobjc-arc -Os -framework UIKit -framework Foundation \
+  -isysroot "$SDK" -fobjc-arc -Os -g0 -framework UIKit -framework Foundation \
   Probe/main.m -o "$APP/IPAProbe"
+# Strip local/debug symbols before producing the unsigned device executable.
+xcrun strip -S -x "$APP/IPAProbe"
 if codesign --display "$APP/IPAProbe" >/dev/null 2>&1; then
   codesign --remove-signature "$APP/IPAProbe"
+fi
+if codesign --display "$APP/IPAProbe" >/dev/null 2>&1; then
+  echo "Unexpected remaining signature." >&2; exit 1
 fi
 chmod 755 "$APP/IPAProbe"
 xcrun lipo "$APP/IPAProbe" -verify_arch arm64
