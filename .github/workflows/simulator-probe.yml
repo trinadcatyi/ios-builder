@@ -13,7 +13,7 @@ concurrency:
 jobs:
   simulator:
     if: github.repository == 'trinadcatyi/ios-builder' && github.ref == 'refs/heads/main'
-    runs-on: macos-26
+    runs-on: macos-15
     timeout-minutes: 12
     steps:
       - name: Checkout public demo
