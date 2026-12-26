@@ -11,7 +11,7 @@ permissions:
 
 concurrency:
   group: private-integration-test
-  cancel-in-progress: true
+  queue: max
 
 jobs:
   build-and-test:
