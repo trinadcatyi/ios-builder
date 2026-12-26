@@ -1,1 +1,1 @@
-Private integration smoke test request 005 - alternate ARM64 image
+Private integration smoke test request 006 - owner refreshed scoped credential
