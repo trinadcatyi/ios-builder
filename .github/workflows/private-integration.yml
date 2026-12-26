@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   build-and-test:
-    if: github.repository == 'trinadcatyi/ios-builder' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.actor == github.repository_owner)
+    if: github.repository == 'trinadcatyi/ios-builder' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner
     runs-on: macos-15
     timeout-minutes: 18
     steps:
@@ -23,6 +23,16 @@ jobs:
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
+      - name: Verify reviewed build inputs before accessing the private fixture
+        run: |
+          set -euo pipefail
+          test "$(git hash-object scripts/build-probe.sh)" = "be74b17d032c04a059794d64c2336468277c95b4"
+          test "$(git hash-object scripts/check-private-package.py)" = "ea4a1276cea429179a5602639646d0fb3e4e4cdd"
+          test "$(git hash-object Probe/Info.plist)" = "e9fe2055502404ce5f45f56586188132ed83169f"
+          OPENSSL="$(brew --prefix openssl@3)/bin/openssl"
+          actual="$("$OPENSSL" x509 -in security/recipient.pem -noout -fingerprint -sha256 | cut -d= -f2)"
+          test "$actual" = "CF:43:4A:90:24:1E:68:F5:3A:A5:CB:DD:65:73:9A:52:E7:29:73:5F:FE:90:B9:8B:E9:B0:26:96:0D:EA:2F:A4"
+          echo "Reviewed build inputs and encryption recipient verified."
       - name: Check that the private fixture credential is configured
         env:
           PRIVATE_SOURCE_TOKEN: ${{ secrets.PRIVATE_SOURCE_TOKEN }}
@@ -44,9 +54,13 @@ jobs:
         run: |
           set -euo pipefail
           test "$(git -C _private_fixture rev-parse HEAD)" = "d4e774e73049e76d6ea132dca6eb069afd18284b"
+          umask 077
           test -s _private_fixture/IntegrationProbe/main.m
+          test ! -L _private_fixture/IntegrationProbe/main.m
+          test "$(git -C _private_fixture hash-object IntegrationProbe/main.m)" = "418054d7c212209a317f5ff3ab71e4d225ccd97f"
           grep -Fq 'Private module loaded successfully' _private_fixture/IntegrationProbe/main.m
           cp _private_fixture/IntegrationProbe/main.m Probe/main.m
+          rm -rf _private_fixture
           echo "Private synthetic fixture retrieved."
       - name: Compile private test without printing source or diagnostics
         run: |
@@ -58,6 +72,7 @@ jobs:
             echo "::error::Private fixture compilation failed (diagnostics withheld)."
             exit 1
           fi
+          python3 scripts/check-private-package.py dist/IPAProbe.ipa
           echo "Native ARM64 test compiled and validated."
       - name: Verify Xcode and choose available iPhone Simulator
         run: |
@@ -104,7 +119,7 @@ jobs:
             /usr/libexec/PlistBuddy -c "Set :CFBundleSupportedPlatforms:0 iPhoneSimulator" "$APP/Info.plist"
             /usr/bin/plutil -lint "$APP/Info.plist"
             SDK="$(xcrun --sdk iphonesimulator --show-sdk-path)"
-            xcrun --sdk iphonesimulator clang -target arm64-apple-ios15.0-simulator -isysroot "$SDK" -fobjc-arc -Os -framework UIKit -framework Foundation Probe/main.m -o "$APP/IPAProbe"
+            xcrun --sdk iphonesimulator clang -target arm64-apple-ios15.0-simulator -isysroot "$SDK" -fobjc-arc -Os -g0 -framework UIKit -framework Foundation Probe/main.m -o "$APP/IPAProbe"
             codesign --force --sign - "$APP"
             xcrun vtool -show-build "$APP/IPAProbe" > "$RUNNER_TEMP/sim-platform.txt"
             grep -Eq "^[[:space:]]*platform[[:space:]]+IOSSIMULATOR[[:space:]]*$" "$RUNNER_TEMP/sim-platform.txt"
