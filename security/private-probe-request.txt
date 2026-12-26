@@ -1,1 +1,1 @@
-Private integration smoke test request 002 - credential configured
+Private integration smoke test request 003 - retry cancelled queue
