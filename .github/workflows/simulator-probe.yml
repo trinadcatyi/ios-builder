@@ -40,13 +40,17 @@ jobs:
               version = tuple(map(int, re.findall(r"\d+", runtime.rsplit(".iOS-", 1)[1])))
               for d in devices:
                   if d.get("isAvailable") and d["name"].startswith("iPhone"):
-                      choices.append((version, d["name"], d["udid"], runtime))
+                      name = d["name"]
+                      generation = re.search(r"iPhone (\d+)", name)
+                      model_rank = int(generation.group(1)) if generation else 0
+                      tier = 3 if "Pro Max" in name else 2 if "Pro" in name else 1
+                      choices.append((model_rank, tier, version, name, d["udid"], runtime))
           if not choices:
               raise SystemExit("No available iPhone Simulator runtime")
           selected = max(choices)
-          print("Selected:", selected[1], selected[3])
+          print("Selected:", selected[3], selected[5])
           with open(os.environ["GITHUB_ENV"], "a") as f:
-              f.write("SIM_UDID=" + selected[2] + "\n")
+              f.write("SIM_UDID=" + selected[4] + "\n")
           PY
       - name: Build ARM64 iOS Simulator app
         run: |
