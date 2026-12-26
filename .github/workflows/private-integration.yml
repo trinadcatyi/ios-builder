@@ -16,7 +16,7 @@ concurrency:
 jobs:
   smoke:
     if: github.repository == 'trinadcatyi/ios-builder' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.actor == github.repository_owner)
-    runs-on: macos-26
+    runs-on: macos-15
     timeout-minutes: 10
     steps:
       - name: Checkout trusted build harness
