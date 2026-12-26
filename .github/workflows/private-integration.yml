@@ -23,28 +23,30 @@ jobs:
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Download only the synthetic integration fixture
+      - name: Check that the private fixture credential is configured
         env:
           PRIVATE_SOURCE_TOKEN: ${{ secrets.PRIVATE_SOURCE_TOKEN }}
-          PRIVATE_FIXTURE_COMMIT: d4e774e73049e76d6ea132dca6eb069afd18284b
         run: |
           set -euo pipefail
-          umask 077
-          if [ -z "$PRIVATE_SOURCE_TOKEN" ]; then
-            echo "::error::Private source test credential is not configured."
-            exit 1
-          fi
-          tmp="$(mktemp)"
-          trap 'rm -f "$tmp"' EXIT
-          printf 'header = "Authorization: Bearer %s"\n' "$PRIVATE_SOURCE_TOKEN" | curl --config - \
-            --silent --fail --max-time 30 --proto '=https' \
-            --header 'Accept: application/vnd.github.raw+json' \
-            --header 'X-GitHub-Api-Version: 2022-11-28' \
-            --output "$tmp" \
-            "https://api.github.com/repos/trinadcatyi/ios-private/contents/IntegrationProbe/main.m?ref=$PRIVATE_FIXTURE_COMMIT"
-          test -s "$tmp"
-          grep -Fq 'Private module loaded successfully' "$tmp"
-          cp "$tmp" Probe/main.m
+          test -n "$PRIVATE_SOURCE_TOKEN" || { echo "::error::Private source test credential is not configured."; exit 1; }
+      - name: Checkout pinned synthetic private fixture
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: trinadcatyi/ios-private
+          ref: d4e774e73049e76d6ea132dca6eb069afd18284b
+          token: ${{ secrets.PRIVATE_SOURCE_TOKEN }}
+          path: _private_fixture
+          sparse-checkout: IntegrationProbe/main.m
+          sparse-checkout-cone-mode: false
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Verify and stage synthetic fixture without logging source
+        run: |
+          set -euo pipefail
+          test "$(git -C _private_fixture rev-parse HEAD)" = "d4e774e73049e76d6ea132dca6eb069afd18284b"
+          test -s _private_fixture/IntegrationProbe/main.m
+          grep -Fq 'Private module loaded successfully' _private_fixture/IntegrationProbe/main.m
+          cp _private_fixture/IntegrationProbe/main.m Probe/main.m
           echo "Private synthetic fixture retrieved."
       - name: Compile private test without printing source or diagnostics
         run: |
@@ -83,4 +85,6 @@ jobs:
           if-no-files-found: error
       - name: Clean transient files
         if: always()
-        run: rm -f Probe/main.m dist/IPAProbe.ipa dist/IPAProbe.ipa.sha256
+        run: |
+          rm -f Probe/main.m dist/IPAProbe.ipa dist/IPAProbe.ipa.sha256
+          rm -rf _private_fixture
