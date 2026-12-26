@@ -1,1 +1,1 @@
-Private integration smoke test request 007 - unified single Mac IPA and simulator
+Private integration smoke test request 008 - verify owner-only and source/debug package protections
