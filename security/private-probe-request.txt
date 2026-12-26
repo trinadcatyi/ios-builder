@@ -1,1 +1,1 @@
-Private integration smoke test request 006 - owner refreshed scoped credential
+Private integration smoke test request 007 - unified single Mac IPA and simulator
