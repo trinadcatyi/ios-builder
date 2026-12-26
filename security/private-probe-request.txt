@@ -1,1 +1,1 @@
-Private integration smoke test request 004 - native checkout transport
+Private integration smoke test request 005 - alternate ARM64 image
