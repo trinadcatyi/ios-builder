@@ -1,13 +1,6 @@
-name: Build encrypted unsigned iOS IPA
+name: Diagnostic - public IPA only
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths:
-      - 'Probe/**'
-      - 'scripts/build-probe.sh'
-      - 'security/recipient.pem'
-      - '.github/workflows/build-ipa.yml'
 
 permissions:
   contents: read
@@ -18,7 +11,7 @@ concurrency:
 
 jobs:
   build:
-    if: github.repository == 'trinadcatyi/ios-builder' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.actor == github.repository_owner)
+    if: github.repository == 'trinadcatyi/ios-builder' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner
     runs-on: macos-26
     timeout-minutes: 10
     steps:
