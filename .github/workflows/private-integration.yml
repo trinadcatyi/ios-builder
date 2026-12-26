@@ -1,4 +1,4 @@
-name: Private source integration test
+name: Private IPA and Simulator - one Mac
 on:
   workflow_dispatch:
   push:
@@ -14,10 +14,10 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  smoke:
+  build-and-test:
     if: github.repository == 'trinadcatyi/ios-builder' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.actor == github.repository_owner)
     runs-on: macos-15
-    timeout-minutes: 10
+    timeout-minutes: 18
     steps:
       - name: Checkout trusted build harness
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
@@ -59,7 +59,85 @@ jobs:
             exit 1
           fi
           echo "Native ARM64 test compiled and validated."
-      - name: Encrypt and remove plaintext IPA
+      - name: Verify Xcode and choose available iPhone Simulator
+        run: |
+          set -euo pipefail
+          sw_vers
+          uname -m
+          xcodebuild -version
+          xcrun --sdk iphonesimulator --show-sdk-version
+          xcrun simctl list runtimes available
+          xcrun simctl list devices available -j > "$RUNNER_TEMP/available-devices.json"
+          python3 - <<'PY'
+          import json, os, re
+          with open(os.environ["RUNNER_TEMP"] + "/available-devices.json") as f:
+              groups = json.load(f)["devices"]
+          choices = []
+          for runtime, devices in groups.items():
+              if ".iOS-" not in runtime:
+                  continue
+              version = tuple(map(int, re.findall(r"\d+", runtime.rsplit(".iOS-", 1)[1])))
+              for d in devices:
+                  if d.get("isAvailable") and d["name"].startswith("iPhone"):
+                      name = d["name"]
+                      generation = re.search(r"iPhone (\d+)", name)
+                      model_rank = int(generation.group(1)) if generation else 0
+                      tier = 3 if "Pro Max" in name else 2 if "Pro" in name else 1
+                      choices.append((model_rank, tier, version, name, d["udid"], runtime))
+          if not choices:
+              raise SystemExit("No available iPhone Simulator runtime")
+          selected = max(choices)
+          print("Selected:", selected[3], selected[5])
+          with open(os.environ["GITHUB_ENV"], "a") as f:
+              f.write("SIM_UDID=" + selected[4] + "\n")
+          PY
+      - name: Build same private fixture for iOS Simulator
+        run: |
+          set -euo pipefail
+          umask 077
+          logfile="$(mktemp)"
+          trap 'rm -f "$logfile"' EXIT
+          export APP="$RUNNER_TEMP/IPAProbe.app"
+          mkdir -p "$APP"
+          if ! bash -euo pipefail -c '
+            cp Probe/Info.plist "$APP/Info.plist"
+            /usr/libexec/PlistBuddy -c "Set :CFBundleSupportedPlatforms:0 iPhoneSimulator" "$APP/Info.plist"
+            /usr/bin/plutil -lint "$APP/Info.plist"
+            SDK="$(xcrun --sdk iphonesimulator --show-sdk-path)"
+            xcrun --sdk iphonesimulator clang -target arm64-apple-ios15.0-simulator -isysroot "$SDK" -fobjc-arc -Os -framework UIKit -framework Foundation Probe/main.m -o "$APP/IPAProbe"
+            codesign --force --sign - "$APP"
+            xcrun vtool -show-build "$APP/IPAProbe" > "$RUNNER_TEMP/sim-platform.txt"
+            grep -Eq "^[[:space:]]*platform[[:space:]]+IOSSIMULATOR[[:space:]]*$" "$RUNNER_TEMP/sim-platform.txt"
+            grep -aFq "Private module loaded successfully" "$APP/IPAProbe"
+          ' > "$logfile" 2>&1; then
+            echo "::error::Private Simulator build failed (diagnostics withheld)."
+            exit 1
+          fi
+          echo "Private fixture Simulator executable validated."
+      - name: Boot newest available iPhone Simulator
+        run: |
+          set -euo pipefail
+          xcrun simctl boot "$SIM_UDID" || true
+          xcrun simctl bootstatus "$SIM_UDID" -b
+      - name: Install launch and capture private fixture
+        run: |
+          set -euo pipefail
+          umask 077
+          logfile="$(mktemp)"
+          trap 'rm -f "$logfile"' EXIT
+          if ! xcrun simctl install "$SIM_UDID" "$RUNNER_TEMP/IPAProbe.app" > "$logfile" 2>&1; then
+            echo "::error::Private Simulator installation failed (diagnostics withheld)."
+            exit 1
+          fi
+          result="$(xcrun simctl launch "$SIM_UDID" com.trinadcatyi.ipaprobe 2>"$logfile")"
+          pid="$(printf '%s\n' "$result" | awk -F ': ' 'END {print $NF}')"
+          [[ "$pid" =~ ^[0-9]+$ ]]
+          sleep 5
+          kill -0 "$pid"
+          xcrun simctl io "$SIM_UDID" screenshot "$RUNNER_TEMP/PrivateProbe-simulator.png" > "$logfile" 2>&1
+          test -s "$RUNNER_TEMP/PrivateProbe-simulator.png"
+          echo "Private fixture installed and launched on the same Mac; screenshot captured."
+      - name: Encrypt IPA and screenshot before upload
         run: |
           set -euo pipefail
           umask 077
@@ -68,23 +146,29 @@ jobs:
           actual="$("$OPENSSL" x509 -in security/recipient.pem -noout -fingerprint -sha256 | cut -d= -f2)"
           test "$actual" = "$expected"
           "$OPENSSL" x509 -in security/recipient.pem -checkend 0 -noout
-          "$OPENSSL" cms -encrypt -binary -aes-256-gcm \
-            -in dist/IPAProbe.ipa -outform DER -out dist/PrivateProbe.ipa.cms \
-            -recip security/recipient.pem -keyopt rsa_padding_mode:oaep -keyopt rsa_oaep_md:sha256
-          test -s dist/PrivateProbe.ipa.cms
-          rm -f dist/IPAProbe.ipa dist/IPAProbe.ipa.sha256 Probe/main.m
-          (cd dist && shasum -a 256 PrivateProbe.ipa.cms > PrivateProbe.ipa.cms.sha256)
-      - name: Upload encrypted result only
+          encrypt() {
+            "$OPENSSL" cms -encrypt -binary -aes-256-gcm \
+              -in "$1" -outform DER -out "$2" \
+              -recip security/recipient.pem -keyopt rsa_padding_mode:oaep -keyopt rsa_oaep_md:sha256
+            test -s "$2"
+          }
+          encrypt dist/IPAProbe.ipa dist/PrivateProbe.ipa.cms
+          encrypt "$RUNNER_TEMP/PrivateProbe-simulator.png" dist/PrivateProbe-simulator.png.cms
+          rm -f dist/IPAProbe.ipa dist/IPAProbe.ipa.sha256 "$RUNNER_TEMP/PrivateProbe-simulator.png" Probe/main.m
+          (cd dist && shasum -a 256 PrivateProbe.ipa.cms PrivateProbe-simulator.png.cms > SHA256SUMS)
+      - name: Upload one encrypted IPA and screenshot artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: PrivateProbe-encrypted-arm64
+          name: PrivateProbe-combined-encrypted-arm64
           path: |
             dist/PrivateProbe.ipa.cms
-            dist/PrivateProbe.ipa.cms.sha256
+            dist/PrivateProbe-simulator.png.cms
+            dist/SHA256SUMS
           retention-days: 1
           if-no-files-found: error
-      - name: Clean transient files
+      - name: Shut down simulator and clean transient files
         if: always()
         run: |
-          rm -f Probe/main.m dist/IPAProbe.ipa dist/IPAProbe.ipa.sha256
-          rm -rf _private_fixture
+          if [ -n "${SIM_UDID:-}" ]; then xcrun simctl shutdown "$SIM_UDID" || true; fi
+          rm -f Probe/main.m dist/IPAProbe.ipa dist/IPAProbe.ipa.sha256 "$RUNNER_TEMP/PrivateProbe-simulator.png" "$RUNNER_TEMP/sim-platform.txt"
+          rm -rf _private_fixture "$RUNNER_TEMP/IPAProbe.app"
