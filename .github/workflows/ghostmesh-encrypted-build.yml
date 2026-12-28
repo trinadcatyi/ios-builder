@@ -1,0 +1,47 @@
+name: Encrypted local overlay build
+on:
+  push:
+    branches: [ghostmesh-encrypted-build]
+    paths:
+      - 'ghostmesh-build/source.enc'
+      - '.github/workflows/ghostmesh-encrypted-build.yml'
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Compile and encrypt output
+        env:
+          GHOSTMESH_BUILD_KEY: ${{ secrets.GHOSTMESH_BUILD_KEY }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$GHOSTMESH_BUILD_KEY"
+          umask 077
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+          mkdir -p encrypted-output
+          SSL="$(brew --prefix openssl@3)/bin/openssl"
+          test -x "$SSL" || SSL="$(command -v openssl)"
+          "$SSL" enc -d -aes-256-cbc -pbkdf2 -iter 600000 -a -A -in ghostmesh-build/source.enc -out "$work/GhostOverlay.m" -pass env:GHOSTMESH_BUILD_KEY
+          SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
+          if xcrun --sdk iphoneos clang -arch arm64 -isysroot "$SDK" -miphoneos-version-min=15.1 -fobjc-arc -fmodules -dynamiclib -framework Foundation -framework UIKit -install_name @rpath/GhostOverlay.dylib "$work/GhostOverlay.m" -o "$work/GhostOverlay.dylib" > "$work/compile.log" 2>&1; then
+            "$SSL" enc -aes-256-cbc -pbkdf2 -iter 600000 -salt -in "$work/GhostOverlay.dylib" -out encrypted-output/GhostOverlay.dylib.enc -pass env:GHOSTMESH_BUILD_KEY
+            echo 'ARM64 library built and encrypted.'
+          else
+            echo 'Compiler failed; encrypted diagnostics available.'
+            touch encrypted-output/failed
+          fi
+          "$SSL" enc -aes-256-cbc -pbkdf2 -iter 600000 -salt -in "$work/compile.log" -out encrypted-output/compile.log.enc -pass env:GHOSTMESH_BUILD_KEY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ghostmesh-encrypted-output
+          path: encrypted-output/
+          retention-days: 1
+      - name: Verify success
+        run: test -f encrypted-output/GhostOverlay.dylib.enc
