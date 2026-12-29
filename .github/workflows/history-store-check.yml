@@ -16,10 +16,13 @@ jobs:
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           repository: trinadcatyi/ios-private
-          ref: cc8947055de4251456e47640c8fef7b53932ad1e
+          ref: 8e3cdd225b6bc7fd02dfaed6f0914b9deb930040
           token: ${{ secrets.PRIVATE_SOURCE_TOKEN }}
           path: private-source
-          sparse-checkout: LocalStudio/HistoryStoreV6.m
+          sparse-checkout: |
+            LocalStudio/HistoryStoreV6.m
+            LocalStudio/HistoryBridgeV6.m
+            LocalStudio/HistoryBridgeFixture.swift
           sparse-checkout-cone-mode: false
           fetch-depth: 1
           persist-credentials: false
@@ -28,10 +31,10 @@ jobs:
         run: |
           set -euo pipefail
           umask 077
-          test "$(git -C private-source rev-parse HEAD)" = "cc8947055de4251456e47640c8fef7b53932ad1e"
+          test "$(git -C private-source rev-parse HEAD)" = "8e3cdd225b6bc7fd02dfaed6f0914b9deb930040"
           test "$(git -C private-source hash-object LocalStudio/HistoryStoreV6.m)" = "15a49fa2af24df27f597dc0c3773f4c170b40b06"
           SRC="private-source/LocalStudio/HistoryStoreV6.m"
-          LOG="$RUNNER_TEMP/history-compile.log"
+          LOG="$RUNNER_TEMP/history-compile.log" "$RUNNER_TEMP/bridge.o" "$RUNNER_TEMP/libHistoryBridgeFixture.dylib" "$RUNNER_TEMP/history-bridge-test"
           if ! xcrun --sdk iphoneos clang -arch arm64 -miphoneos-version-min=15.0 -fobjc-arc -fmodules -Os -c "$SRC" -o "$RUNNER_TEMP/history.o" > "$LOG" 2>&1; then
             echo "::error::Device object compilation failed"; exit 1
           fi
@@ -40,6 +43,18 @@ jobs:
           fi
           "$RUNNER_TEMP/history-test"
           echo "Device object compiled and host tests completed"
+          test "$(git -C private-source hash-object LocalStudio/HistoryBridgeV6.m)" = "072e5c7c0d083ff7be0124cb9af3545893f3a69f"
+          test "$(git -C private-source hash-object LocalStudio/HistoryBridgeFixture.swift)" = "d6777ad3bc56ec31bc45983913aa151e24a7d698"
+          if ! xcrun --sdk iphoneos clang -arch arm64 -miphoneos-version-min=15.0 -fobjc-arc -fmodules -Os -c private-source/LocalStudio/HistoryBridgeV6.m -o "$RUNNER_TEMP/bridge.o" >> "$LOG" 2>&1; then
+            echo "::error::Device bridge compilation failed"; exit 1
+          fi
+          if ! xcrun --sdk macosx swiftc -emit-library -module-name HistoryBridgeFixture private-source/LocalStudio/HistoryBridgeFixture.swift -o "$RUNNER_TEMP/libHistoryBridgeFixture.dylib" >> "$LOG" 2>&1; then
+            echo "::error::Swift fixture compilation failed"; exit 1
+          fi
+          if ! xcrun --sdk macosx clang -fobjc-arc -fmodules -DLS_HISTORY_BRIDGE_TEST=1 -framework Foundation private-source/LocalStudio/HistoryBridgeV6.m "$RUNNER_TEMP/libHistoryBridgeFixture.dylib" -o "$RUNNER_TEMP/history-bridge-test" >> "$LOG" 2>&1; then
+            echo "::error::Bridge host test compilation failed"; exit 1
+          fi
+          "$RUNNER_TEMP/history-bridge-test"
       - name: Cleanup private source
         if: always()
         run: rm -rf private-source "$RUNNER_TEMP/history.o" "$RUNNER_TEMP/history-test" "$RUNNER_TEMP/history-compile.log"
