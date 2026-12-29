@@ -14,10 +14,10 @@ jobs:
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           repository: trinadcatyi/ios-private
-          ref: d2258da6a3cf6134d1fbda96a80f2ab4a707717b
+          ref: e1e1b720094854adc9bc0cce647bce600d760c26
           token: ${{ secrets.PRIVATE_SOURCE_TOKEN }}
           path: private-source
-          sparse-checkout: LocalStudio/ContextStudio.m
+          sparse-checkout: LocalStudio/ContextGhostV3.m
           sparse-checkout-cone-mode: false
           fetch-depth: 1
           persist-credentials: false
@@ -26,27 +26,72 @@ jobs:
         run: |
           set -euo pipefail
           umask 077
-          test "$(git -C private-source hash-object LocalStudio/ContextStudio.m)" = "01461adff43663f1c81fe407dbb94b0b5785ccff"
+          test "$(git -C private-source hash-object LocalStudio/ContextGhostV3.m)" = "ebc28b7ef55d1c0218e9b74048ba092cc21bcd7a"
           APP="$RUNNER_TEMP/LocalStudioTest.app"
           mkdir -p "$APP" dist
           cat > "$RUNNER_TEMP/main.m" <<'OBJ'
           #import <UIKit/UIKit.h>
           extern void LSAttachTestHost(UIViewController *, NSInteger);
+          @interface MTQueue:NSObject
+          - (void)dispatchOnQueue:(void (^)(void))block;
+          @end
+          @implementation MTQueue
+          - (void)dispatchOnQueue:(void (^)(void))block{block();}
+          @end
+          @interface MTRequestResponseInfo:NSObject
+          - (instancetype)initWithNetworkType:(int32_t)n timestamp:(double)t duration:(double)d;
+          @end
+          @implementation MTRequestResponseInfo
+          - (instancetype)initWithNetworkType:(int32_t)n timestamp:(double)t duration:(double)d{return [super init];}
+          @end
+          @interface MTRequest:NSObject
+          @property(nonatomic,strong) NSData *payload;
+          @property(nonatomic,strong) id metadata;
+          @property(nonatomic,strong) id shortMetadata;
+          @property(nonatomic,copy) id (^responseParser)(NSData *);
+          @property(nonatomic,copy) void (^completed)(id,id,id);
+          - (void)setPayload:(NSData *)p metadata:(id)m shortMetadata:(id)s responseParser:(id (^)(NSData *))r;
+          @end
+          @implementation MTRequest
+          - (void)setPayload:(NSData *)p metadata:(id)m shortMetadata:(id)s responseParser:(id (^)(NSData *))r{_payload=p;_metadata=m;_shortMetadata=s;_responseParser=r;}
+          @end
+          @interface MTRequestMessageService:NSObject { MTQueue *_queue; }
+          @property(nonatomic) NSUInteger forwarded;
+          @property(nonatomic,strong) NSData *lastPayload;
+          - (void)addRequest:(MTRequest *)request;
+          @end
+          @implementation MTRequestMessageService
+          - (instancetype)init{if((self=[super init]))_queue=[MTQueue new];return self;}
+          - (void)addRequest:(MTRequest *)request{self.forwarded++;self.lastPayload=request.payload;}
+          @end
+          static UIButton *findEdit(UIView *v){
+              if([v isKindOfClass:UIButton.class]&&[((UIButton *)v).configuration.title isEqualToString:@"Edit"])return (UIButton *)v;
+              for(UIView *child in v.subviews){UIButton *b=findEdit(child);if(b)return b;}return nil;
+          }
+          static BOOL testGhost(void){
+              MTRequestMessageService *svc=[MTRequestMessageService new];MTRequest *r=[MTRequest new];
+              const uint8_t typing[12]={0xe2,0x3e,0x94,0x58};const uint8_t online[8]={0x2c,0x56,0x28,0x66,0x37,0x97,0x79,0xbc};
+              r.payload=[NSData dataWithBytes:typing length:sizeof(typing)];r.responseParser=^id(NSData *b){return @YES;};
+              __block BOOL ended=NO;r.completed=^(id b,id info,id e){ended=[b boolValue]&&info!=nil&&e==nil;};
+              [[NSUserDefaults standardUserDefaults]setBool:YES forKey:@"ContextStudio.ghost.typingPresence.v1"];
+              [svc addRequest:r];BOOL typed=ended&&svc.forwarded==0;
+              r.payload=[NSData dataWithBytes:online length:sizeof(online)];[svc addRequest:r];const uint8_t *bytes=svc.lastPayload.bytes;BOOL offline=svc.forwarded==1&&bytes&&bytes[4]==0xb5;
+              [[NSUserDefaults standardUserDefaults]setBool:NO forKey:@"ContextStudio.ghost.typingPresence.v1"];
+              r.payload=[NSData dataWithBytes:typing length:sizeof(typing)];[svc addRequest:r];BOOL off=svc.forwarded==2;
+              [[NSUserDefaults standardUserDefaults]setBool:YES forKey:@"ContextStudio.ghost.typingPresence.v1"];
+              return typed&&offline&&off;
+          }
           @interface TestDelegate:UIResponder<UIApplicationDelegate>
           @property(nonatomic,strong) UIWindow *window;
           @end
           @implementation TestDelegate
           - (BOOL)application:(UIApplication *)application didFinishLaunchingWithOptions:(NSDictionary *)options {
-              BOOL gift=[NSProcessInfo.processInfo.arguments containsObject:@"--history"];
-              NSDictionary *seed=@{@"walletCurrency":@"TON",@"walletAmount":@"73.50",@"gift":@"Test collectible #42 · Pearl / Moonlight / Star (test)"};
-              [[NSUserDefaults standardUserDefaults]setObject:seed forKey:@"ContextStudio.sandbox.v2"];
-              UIViewController *vc=[UIViewController new];vc.title=gift?@"Gift integration test":@"Wallet integration test";
-              vc.view.backgroundColor=UIColor.systemBackgroundColor;
-              UILabel *label=[UILabel new];label.text=@"Native test host";label.textColor=UIColor.secondaryLabelColor;label.font=[UIFont preferredFontForTextStyle:UIFontTextStyleHeadline];label.translatesAutoresizingMaskIntoConstraints=NO;
-              [vc.view addSubview:label];[NSLayoutConstraint activateConstraints:@[[label.centerXAnchor constraintEqualToAnchor:vc.view.centerXAnchor],[label.centerYAnchor constraintEqualToAnchor:vc.view.centerYAnchor]]];
-              UINavigationController *nav=[[UINavigationController alloc]initWithRootViewController:vc];
-              self.window=[[UIWindow alloc]initWithFrame:UIScreen.mainScreen.bounds];self.window.rootViewController=nav;[self.window makeKeyAndVisible];
-              dispatch_after(dispatch_time(DISPATCH_TIME_NOW,NSEC_PER_SEC),dispatch_get_main_queue(), ^{LSAttachTestHost(vc,gift?3:1);});
+              BOOL modal=[NSProcessInfo.processInfo.arguments containsObject:@"--history"];
+              UIViewController *vc=[UIViewController new];vc.title=@"Ghost integration test";vc.view.backgroundColor=UIColor.systemBackgroundColor;
+              UILabel *label=[UILabel new];label.text=@"Checking simulated transport";label.textColor=UIColor.secondaryLabelColor;label.font=[UIFont preferredFontForTextStyle:UIFontTextStyleHeadline];label.translatesAutoresizingMaskIntoConstraints=NO;label.numberOfLines=0;label.textAlignment=NSTextAlignmentCenter;
+              [vc.view addSubview:label];[NSLayoutConstraint activateConstraints:@[[label.centerXAnchor constraintEqualToAnchor:vc.view.centerXAnchor],[label.centerYAnchor constraintEqualToAnchor:vc.view.centerYAnchor],[label.widthAnchor constraintLessThanOrEqualToAnchor:vc.view.widthAnchor multiplier:0.85]]];
+              UINavigationController *nav=[[UINavigationController alloc]initWithRootViewController:vc];self.window=[[UIWindow alloc]initWithFrame:UIScreen.mainScreen.bounds];self.window.rootViewController=nav;[self.window makeKeyAndVisible];
+              dispatch_after(dispatch_time(DISPATCH_TIME_NOW,NSEC_PER_SEC),dispatch_get_main_queue(), ^{BOOL ok=testGhost();label.text=ok?@"Mock transport: 3/3 checks passed":@"Mock transport: failed";LSAttachTestHost(vc,4);if(modal)dispatch_after(dispatch_time(DISPATCH_TIME_NOW,NSEC_PER_SEC),dispatch_get_main_queue(),^{[findEdit(vc.view) sendActionsForControlEvents:UIControlEventTouchUpInside];});});
               return YES;
           }
           @end
@@ -70,7 +115,7 @@ jobs:
           PLIST
           SDK="$(xcrun --sdk iphonesimulator --show-sdk-path)"
           ARCH="$(uname -m)"
-          xcrun --sdk iphonesimulator clang -arch "$ARCH" -isysroot "$SDK" -mios-simulator-version-min=15.0 -DLS_TEST_HOST=1 -fobjc-arc -fmodules -framework UIKit -framework Foundation private-source/LocalStudio/ContextStudio.m "$RUNNER_TEMP/main.m" -o "$APP/LocalStudioTest" > "$RUNNER_TEMP/sim-compile.log" 2>&1 || { echo "::error::Simulator compilation failed"; exit 1; }
+          xcrun --sdk iphonesimulator clang -arch "$ARCH" -isysroot "$SDK" -mios-simulator-version-min=15.0 -DLS_TEST_HOST=1 -fobjc-arc -fmodules -framework UIKit -framework Foundation private-source/LocalStudio/ContextGhostV3.m "$RUNNER_TEMP/main.m" -o "$APP/LocalStudioTest" > "$RUNNER_TEMP/sim-compile.log" 2>&1 || { echo "::error::Simulator compilation failed"; exit 1; }
           codesign --force --sign - "$APP"
       - name: Boot iPhone Simulator
         shell: bash
@@ -105,12 +150,12 @@ jobs:
           xcrun simctl ui "$SIM_UDID" appearance light
           xcrun simctl launch "$SIM_UDID" "$ID"
           sleep 5
-          xcrun simctl io "$SIM_UDID" screenshot "$RUNNER_TEMP/LocalStudio-wallet-context.png"
+          xcrun simctl io "$SIM_UDID" screenshot "$RUNNER_TEMP/LocalStudio-ghost-test.png"
           xcrun simctl terminate "$SIM_UDID" "$ID"
           xcrun simctl ui "$SIM_UDID" appearance dark
           xcrun simctl launch "$SIM_UDID" "$ID" --history
           sleep 5
-          xcrun simctl io "$SIM_UDID" screenshot "$RUNNER_TEMP/LocalStudio-gift-context-dark.png"
+          xcrun simctl io "$SIM_UDID" screenshot "$RUNNER_TEMP/LocalStudio-ghost-menu-dark.png"
           test -s "$RUNNER_TEMP/LocalStudio-balances.png"
           test -s "$RUNNER_TEMP/LocalStudio-gifts-dark.png"
       - name: Encrypt screen captures
@@ -158,7 +203,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: context-module-simulator-encrypted
+          name: ghost-module-simulator-encrypted
           path: dist/
           retention-days: 1
           if-no-files-found: error
