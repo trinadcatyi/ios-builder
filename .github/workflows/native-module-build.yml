@@ -1,0 +1,96 @@
+name: Native module build
+on:
+  push:
+    branches: [native-module-build]
+    paths: ['.github/workflows/native-module-build.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    if: github.repository == 'trinadcatyi/ios-builder' && github.ref == 'refs/heads/native-module-build'
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - name: Checkout pinned private source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: trinadcatyi/ios-private
+          ref: 1003cf1d1abbb908a272a0c68857b4e41afdc393
+          token: ${{ secrets.PRIVATE_SOURCE_TOKEN }}
+          path: private-source
+          sparse-checkout: LocalStudio/LocalStudio.m
+          sparse-checkout-cone-mode: false
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Compile and validate device module
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          test "$(git -C private-source rev-parse HEAD)" = "1003cf1d1abbb908a272a0c68857b4e41afdc393"
+          test "$(git -C private-source hash-object LocalStudio/LocalStudio.m)" = "7e3481d05cc9180b75b63fb60f8df073fa87c98e"
+          mkdir -p dist
+          xcodebuild -version
+          xcrun --sdk iphoneos clang -arch arm64 -miphoneos-version-min=15.0 -isysroot "$(xcrun --sdk iphoneos --show-sdk-path)" -fobjc-arc -fmodules -Os -g0 -dynamiclib -framework Foundation -framework UIKit -install_name @rpath/LocalStudio.dylib private-source/LocalStudio/LocalStudio.m -o "$RUNNER_TEMP/LocalStudio.dylib" > "$RUNNER_TEMP/compile.log" 2>&1 || { echo "::error::Native compiler failed; encrypted diagnostics follow."; touch "$RUNNER_TEMP/build-failed"; }
+          if [ ! -f "$RUNNER_TEMP/build-failed" ]; then
+            xcrun vtool -show-build "$RUNNER_TEMP/LocalStudio.dylib"
+            file "$RUNNER_TEMP/LocalStudio.dylib"
+          fi
+      - name: Encrypt outputs
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir -p dist
+          cat > "$RUNNER_TEMP/recipient.pem" <<'CERT'
+          -----BEGIN CERTIFICATE-----
+          MIIEHTCCAoWgAwIBAgIUSNCboVIIRGIjxJLfE6RdIWeuyzwwDQYJKoZIhvcNAQEL
+          BQAwHjEcMBoGA1UEAwwTTmF0aXZlIE1vZHVsZSBCdWlsZDAeFw0yNjEyMjkxNjE1
+          MzFaFw0yNzAxMDUxNjE1MzFaMB4xHDAaBgNVBAMME05hdGl2ZSBNb2R1bGUgQnVp
+          bGQwggGiMA0GCSqGSIb3DQEBAQUAA4IBjwAwggGKAoIBgQCIBdSoPsB8EHqqsPMc
+          5I6rsYzIMbWIsqwom1kVd1uZXIxHmY+VGlWrfXZ9fWvkgRv8P0cfI/HHvH+tODNh
+          jEaiJ/NiEyMMLJFVQudkSgampV/WV3TMoZ1yu+IEexbgwT0pa4Il2XnUJiq2AqJ+
+          nMbrlLzvsLiyO4Fu7AwcciM4f6WOXAppkwh2Lte5dOq2K3Wg0vsqTa1eeQbfoYRY
+          iyN5h2b75LxX13Uzis1TXV+ZqOHW+RrfIh7GoGRBhF3qL0haUHy5OXKIX2krmkf9
+          5kPLaqO5UEyCiTltT4iyvyAKLjUqgUU6cDqvu2S6LJrlnQLKd0Dj4HLSYl/R1KpL
+          aULtSsCfzm5Y0lFU8L/NTNabkwEWG6wJnlLdj/ScpU2e1NiAugvWg52iIwahG4F5
+          EjvIPWekDsVqWnHuiFw+HNYVxEINYpzXZBIFvQnDDOyoVy9s4NC/LiIOJkzGtIOH
+          3yhUyVSf/hYwkIMovWwpCClrQ0rblKlDtpFlcNBrsU+kICcCAwEAAaNTMFEwHQYD
+          VR0OBBYEFLm2vS5sPj/Oq7UktGYwoCa8WMf7MB8GA1UdIwQYMBaAFLm2vS5sPj/O
+          q7UktGYwoCa8WMf7MA8GA1UdEwEB/wQFMAMBAf8wDQYJKoZIhvcNAQELBQADggGB
+          AFK7NHthOrZUQrHrlt4sxlU47V48oYnItUNPxH/u4bRbVDy28ws4KLSKSg2ZVdTf
+          dFR4hlahBdqIPQL00nxpwrdG7EF86QaeIhf2WIZOSABWvFVkXNXsVvwDwKk0tESz
+          kuPHTLkPcEONmOAPvDOxcgZMJzVM2XDFlK1T0Gjvq+WP0d+KC67NMBhbwEhPyuWX
+          +fMT90YWHbvPIqfWyzPeYzGLHwKvUqWlvgyoM9TrFAf9IcUPgyDs/fJRZuRkPs8Q
+          pZYsYJWQFfLXfAk16c81seQNaGPEbNdvOwKn31prj0cuvFw/bN/fv++Oq7SpzzJf
+          2hQ1aMPq3uk4Py/EpkcH4zjXSi4IJJHVGKCgfdeU0OyywWE7KHMswTPL58Y5XIzc
+          0CIuBkiPNMms5s77hwe/At9gz5A2W6JqgDmucfU733f+M7eakGCaDndDzt+lyNYE
+          F8DmAXrq7qIq0sRuY1hDBM1qmPexKqSqpWTILbPvV14Dn5RxzDSNNt/PMkfBoQEG
+          wQ==
+          -----END CERTIFICATE-----
+          CERT
+          OPENSSL="$(brew --prefix openssl@3)/bin/openssl"
+          test "$("$OPENSSL" x509 -in "$RUNNER_TEMP/recipient.pem" -noout -fingerprint -sha256 | cut -d= -f2)" = "56:91:DB:A9:B0:DF:0E:D6:C7:4F:46:98:52:DB:41:75:F0:D5:B0:C3:B1:4C:A9:15:1C:8A:0B:BA:12:75:B3:5A"
+          for f in "$RUNNER_TEMP/compile.log" "$RUNNER_TEMP/LocalStudio.dylib"; do
+            if [ -f "$f" ]; then
+              "$OPENSSL" cms -encrypt -binary -aes-256-gcm -in "$f" -outform DER -out "dist/$(basename "$f").cms" -recip "$RUNNER_TEMP/recipient.pem" -keyopt rsa_padding_mode:oaep -keyopt rsa_oaep_md:sha256
+            fi
+          done
+          (cd dist && shasum -a 256 *.cms > SHA256SUMS)
+      - name: Upload encrypted artifact
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: native-module-encrypted
+          path: dist/
+          retention-days: 1
+          if-no-files-found: error
+      - name: Confirm compilation succeeded
+        shell: bash
+        run: test -f "$RUNNER_TEMP/LocalStudio.dylib" && test ! -f "$RUNNER_TEMP/build-failed"
+      - name: Clean transient source
+        if: always()
+        shell: bash
+        run: rm -rf private-source "$RUNNER_TEMP/LocalStudio.dylib" "$RUNNER_TEMP/compile.log"
