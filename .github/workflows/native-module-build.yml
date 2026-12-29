@@ -16,10 +16,10 @@ jobs:
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           repository: trinadcatyi/ios-private
-          ref: 1003cf1d1abbb908a272a0c68857b4e41afdc393
+          ref: d2258da6a3cf6134d1fbda96a80f2ab4a707717b
           token: ${{ secrets.PRIVATE_SOURCE_TOKEN }}
           path: private-source
-          sparse-checkout: LocalStudio/LocalStudio.m
+          sparse-checkout: LocalStudio/ContextStudio.m
           sparse-checkout-cone-mode: false
           fetch-depth: 1
           persist-credentials: false
@@ -28,11 +28,11 @@ jobs:
         run: |
           set -euo pipefail
           umask 077
-          test "$(git -C private-source rev-parse HEAD)" = "1003cf1d1abbb908a272a0c68857b4e41afdc393"
-          test "$(git -C private-source hash-object LocalStudio/LocalStudio.m)" = "7e3481d05cc9180b75b63fb60f8df073fa87c98e"
+          test "$(git -C private-source rev-parse HEAD)" = "d2258da6a3cf6134d1fbda96a80f2ab4a707717b"
+          test "$(git -C private-source hash-object LocalStudio/ContextStudio.m)" = "01461adff43663f1c81fe407dbb94b0b5785ccff"
           mkdir -p dist
           xcodebuild -version
-          xcrun --sdk iphoneos clang -arch arm64 -miphoneos-version-min=15.0 -isysroot "$(xcrun --sdk iphoneos --show-sdk-path)" -fobjc-arc -fmodules -Os -g0 -dynamiclib -framework Foundation -framework UIKit -install_name @rpath/LocalStudio.dylib private-source/LocalStudio/LocalStudio.m -o "$RUNNER_TEMP/LocalStudio.dylib" > "$RUNNER_TEMP/compile.log" 2>&1 || { echo "::error::Native compiler failed; encrypted diagnostics follow."; touch "$RUNNER_TEMP/build-failed"; }
+          xcrun --sdk iphoneos clang -arch arm64 -miphoneos-version-min=15.0 -isysroot "$(xcrun --sdk iphoneos --show-sdk-path)" -fobjc-arc -fmodules -Os -g0 -dynamiclib -framework Foundation -framework UIKit -install_name @rpath/LocalStudio.dylib private-source/LocalStudio/ContextStudio.m -o "$RUNNER_TEMP/LocalStudio.dylib" > "$RUNNER_TEMP/compile.log" 2>&1 || { echo "::error::Native compiler failed; encrypted diagnostics follow."; touch "$RUNNER_TEMP/build-failed"; }
           if [ ! -f "$RUNNER_TEMP/build-failed" ]; then
             xcrun vtool -show-build "$RUNNER_TEMP/LocalStudio.dylib"
             file "$RUNNER_TEMP/LocalStudio.dylib"
@@ -83,7 +83,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: native-module-encrypted
+          name: context-module-encrypted
           path: dist/
           retention-days: 1
           if-no-files-found: error
