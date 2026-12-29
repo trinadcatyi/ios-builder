@@ -1,0 +1,45 @@
+name: Private history core tests
+on:
+  push:
+    branches: [native-module-build]
+    paths: ['.github/workflows/history-store-check.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.repository == 'trinadcatyi/ios-builder' && github.ref == 'refs/heads/native-module-build'
+    runs-on: macos-26-intel
+    timeout-minutes: 10
+    steps:
+      - name: Checkout pinned private source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: trinadcatyi/ios-private
+          ref: cc8947055de4251456e47640c8fef7b53932ad1e
+          token: ${{ secrets.PRIVATE_SOURCE_TOKEN }}
+          path: private-source
+          sparse-checkout: LocalStudio/HistoryStoreV6.m
+          sparse-checkout-cone-mode: false
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Compile device object and run isolated history tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          test "$(git -C private-source rev-parse HEAD)" = "cc8947055de4251456e47640c8fef7b53932ad1e"
+          test "$(git -C private-source hash-object LocalStudio/HistoryStoreV6.m)" = "15a49fa2af24df27f597dc0c3773f4c170b40b06"
+          SRC="private-source/LocalStudio/HistoryStoreV6.m"
+          LOG="$RUNNER_TEMP/history-compile.log"
+          if ! xcrun --sdk iphoneos clang -arch arm64 -miphoneos-version-min=15.0 -fobjc-arc -fmodules -Os -c "$SRC" -o "$RUNNER_TEMP/history.o" > "$LOG" 2>&1; then
+            echo "::error::Device object compilation failed"; exit 1
+          fi
+          if ! xcrun --sdk macosx clang -fobjc-arc -fmodules -DLS_HISTORY_TEST=1 -framework Foundation "$SRC" -o "$RUNNER_TEMP/history-test" >> "$LOG" 2>&1; then
+            echo "::error::Host test compilation failed"; exit 1
+          fi
+          "$RUNNER_TEMP/history-test"
+          echo "Device object compiled and host tests completed"
+      - name: Cleanup private source
+        if: always()
+        run: rm -rf private-source "$RUNNER_TEMP/history.o" "$RUNNER_TEMP/history-test" "$RUNNER_TEMP/history-compile.log"
