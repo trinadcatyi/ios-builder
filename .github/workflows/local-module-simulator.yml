@@ -7,7 +7,7 @@ permissions:
   contents: read
 jobs:
   simulator:
-    runs-on: macos-26
+    runs-on: macos-15-intel
     timeout-minutes: 22
     steps:
       - name: Checkout pinned private source
@@ -87,14 +87,14 @@ jobs:
                   if d.get('isAvailable') and d['name'].startswith('iPhone'):
                       options.append((v,'Pro' in d['name'],d['name'],d['udid']))
           assert options, 'No iOS simulator'
-          a=max(options)
+          a=min(options,key=lambda a:(a[0][0]<26,a[0],a[1],a[2]))
           print('Selected:',a[:3])
           with open(os.environ['GITHUB_ENV'],'a') as f:f.write('SIM_UDID='+a[3]+'\n')
           PY
           SIM_UDID="$(sed -n 's/^SIM_UDID=//p' "$GITHUB_ENV" | tail -n 1)"
           test -n "$SIM_UDID"
           xcrun simctl boot "$SIM_UDID" || true
-          xcrun simctl bootstatus "$SIM_UDID" -b
+          python3 -c 'import subprocess,sys; subprocess.run(["xcrun","simctl","bootstatus",sys.argv[1],"-b"],check=True,timeout=180)' "$SIM_UDID"
       - name: Install and capture real module screens
         shell: bash
         run: |
