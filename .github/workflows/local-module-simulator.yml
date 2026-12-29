@@ -1,0 +1,166 @@
+name: Local module simulator verification
+on:
+  push:
+    branches: [native-module-build]
+    paths: ['.github/workflows/local-module-simulator.yml']
+permissions:
+  contents: read
+jobs:
+  simulator:
+    runs-on: macos-26-intel
+    timeout-minutes: 22
+    steps:
+      - name: Checkout pinned private source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          repository: trinadcatyi/ios-private
+          ref: 1003cf1d1abbb908a272a0c68857b4e41afdc393
+          token: ${{ secrets.PRIVATE_SOURCE_TOKEN }}
+          path: private-source
+          sparse-checkout: LocalStudio/LocalStudio.m
+          sparse-checkout-cone-mode: false
+          fetch-depth: 1
+          persist-credentials: false
+      - name: Compile same module for Simulator test host
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          test "$(git -C private-source hash-object LocalStudio/LocalStudio.m)" = "7e3481d05cc9180b75b63fb60f8df073fa87c98e"
+          APP="$RUNNER_TEMP/LocalStudioTest.app"
+          mkdir -p "$APP" dist
+          cat > "$RUNNER_TEMP/main.m" <<'OBJ'
+          #import <UIKit/UIKit.h>
+          @interface TestDelegate : UIResponder <UIApplicationDelegate>
+          @property(nonatomic,strong) UIWindow *window;
+          @end
+          @implementation TestDelegate
+          - (BOOL)application:(UIApplication *)application didFinishLaunchingWithOptions:(NSDictionary *)options {
+              NSDictionary *seed=@{@"balances":@{@"Stars":@"1250",@"GRAM":@"450",@"TON":@"73.50",@"BTC":@"0.0025",@"USDT":@"250",@"ETH":@"0.125"},@"premium":@YES,@"gifts":@[@{@"name":@"Test collectible",@"number":@"42",@"model":@"Pearl",@"background":@"Moonlight",@"pattern":@"Star",@"status":@"Local collection"}],@"messages":@[@{@"text":@"This is a fictional chat."}],@"history":@[@{@"action":@"Edited (local)",@"text":@"First draft"},@{@"action":@"Deleted (local)",@"text":@"Test message"}]};
+              [[NSUserDefaults standardUserDefaults] setObject:seed forKey:@"LocalStudio.sandbox.v1"];
+              Class cls=NSClassFromString(@"LSController");
+              if(!cls)abort();
+              UITableViewController *vc=[[cls alloc] initWithStyle:UITableViewStyleInsetGrouped];
+              UINavigationController *nav=[[UINavigationController alloc] initWithRootViewController:vc];
+              self.window=[[UIWindow alloc] initWithFrame:UIScreen.mainScreen.bounds];
+              self.window.rootViewController=nav;
+              [self.window makeKeyAndVisible];
+              if([NSProcessInfo.processInfo.arguments containsObject:@"--history"]) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2*NSEC_PER_SEC),dispatch_get_main_queue(), ^{[vc.tableView scrollToRowAtIndexPath:[NSIndexPath indexPathForRow:0 inSection:2] atScrollPosition:UITableViewScrollPositionTop animated:NO];});
+              return YES;
+          }
+          @end
+          int main(int argc, char **argv) {@autoreleasepool{ return UIApplicationMain(argc, argv, nil, NSStringFromClass(TestDelegate.class)); }}
+          OBJ
+          cat > "$APP/Info.plist" <<'PLIST'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+          <key>CFBundleIdentifier</key><string>com.trinadcatyi.localstudiotest</string>
+          <key>CFBundleExecutable</key><string>LocalStudioTest</string>
+          <key>CFBundleName</key><string>LocalStudioTest</string>
+          <key>CFBundlePackageType</key><string>APPL</string>
+          <key>CFBundleVersion</key><string>1</string>
+          <key>CFBundleShortVersionString</key><string>1.0</string>
+          <key>CFBundleSupportedPlatforms</key><array><string>iPhoneSimulator</string></array>
+          <key>MinimumOSVersion</key><string>15.0</string>
+          <key>UIDeviceFamily</key><array><integer>1</integer></array>
+          <key>UILaunchScreen</key><dict/>
+          </dict></plist>
+          PLIST
+          SDK="$(xcrun --sdk iphonesimulator --show-sdk-path)"
+          ARCH="$(uname -m)"
+          xcrun --sdk iphonesimulator clang -arch "$ARCH" -isysroot "$SDK" -mios-simulator-version-min=15.0 -fobjc-arc -fmodules -framework UIKit -framework Foundation private-source/LocalStudio/LocalStudio.m "$RUNNER_TEMP/main.m" -o "$APP/LocalStudioTest" > "$RUNNER_TEMP/sim-compile.log" 2>&1 || { echo "::error::Simulator compilation failed"; exit 1; }
+          codesign --force --sign - "$APP"
+      - name: Boot iPhone Simulator
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcrun simctl list devices available -j > "$RUNNER_TEMP/devices.json"
+          python3 - <<'PY'
+          import json,os,re
+          data=json.load(open(os.environ['RUNNER_TEMP']+'/devices.json'))['devices']
+          options=[]
+          for runtime, devices in data.items():
+              if '.iOS-' not in runtime:continue
+              v=tuple(int(x) for x in re.findall(r'\d+',runtime.split('.iOS-')[-1]))
+              for d in devices:
+                  if d.get('isAvailable') and d['name'].startswith('iPhone'):
+                      options.append((v,'Pro' in d['name'],d['name'],d['udid']))
+          assert options, 'No iOS simulator'
+          a=max(options)
+          print('Selected:',a[:3])
+          with open(os.environ['GITHUB_ENV'],'a') as f:f.write('SIM_UDID='+a[3]+'\n')
+          PY
+          xcrun simctl boot "$SIM_UDID" || true
+          xcrun simctl bootstatus "$SIM_UDID" -b
+      - name: Install and capture real module screens
+        shell: bash
+        run: |
+          set -euo pipefail
+          ID=com.trinadcatyi.localstudiotest
+          xcrun simctl install "$SIM_UDID" "$RUNNER_TEMP/LocalStudioTest.app"
+          xcrun simctl ui "$SIM_UDID" appearance light
+          xcrun simctl launch "$SIM_UDID" "$ID"
+          sleep 5
+          xcrun simctl io "$SIM_UDID" screenshot "$RUNNER_TEMP/LocalStudio-balances.png"
+          xcrun simctl terminate "$SIM_UDID" "$ID"
+          xcrun simctl ui "$SIM_UDID" appearance dark
+          xcrun simctl launch "$SIM_UDID" "$ID" --history
+          sleep 5
+          xcrun simctl io "$SIM_UDID" screenshot "$RUNNER_TEMP/LocalStudio-gifts-dark.png"
+          test -s "$RUNNER_TEMP/LocalStudio-balances.png"
+          test -s "$RUNNER_TEMP/LocalStudio-gifts-dark.png"
+      - name: Encrypt screen captures
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          cat > "$RUNNER_TEMP/recipient.pem" <<'CERT'
+          -----BEGIN CERTIFICATE-----
+          MIIEHTCCAoWgAwIBAgIUSNCboVIIRGIjxJLfE6RdIWeuyzwwDQYJKoZIhvcNAQEL
+          BQAwHjEcMBoGA1UEAwwTTmF0aXZlIE1vZHVsZSBCdWlsZDAeFw0yNjEyMjkxNjE1
+          MzFaFw0yNzAxMDUxNjE1MzFaMB4xHDAaBgNVBAMME05hdGl2ZSBNb2R1bGUgQnVp
+          bGQwggGiMA0GCSqGSIb3DQEBAQUAA4IBjwAwggGKAoIBgQCIBdSoPsB8EHqqsPMc
+          5I6rsYzIMbWIsqwom1kVd1uZXIxHmY+VGlWrfXZ9fWvkgRv8P0cfI/HHvH+tODNh
+          jEaiJ/NiEyMMLJFVQudkSgampV/WV3TMoZ1yu+IEexbgwT0pa4Il2XnUJiq2AqJ+
+          nMbrlLzvsLiyO4Fu7AwcciM4f6WOXAppkwh2Lte5dOq2K3Wg0vsqTa1eeQbfoYRY
+          iyN5h2b75LxX13Uzis1TXV+ZqOHW+RrfIh7GoGRBhF3qL0haUHy5OXKIX2krmkf9
+          5kPLaqO5UEyCiTltT4iyvyAKLjUqgUU6cDqvu2S6LJrlnQLKd0Dj4HLSYl/R1KpL
+          aULtSsCfzm5Y0lFU8L/NTNabkwEWG6wJnlLdj/ScpU2e1NiAugvWg52iIwahG4F5
+          EjvIPWekDsVqWnHuiFw+HNYVxEINYpzXZBIFvQnDDOyoVy9s4NC/LiIOJkzGtIOH
+          3yhUyVSf/hYwkIMovWwpCClrQ0rblKlDtpFlcNBrsU+kICcCAwEAAaNTMFEwHQYD
+          VR0OBBYEFLm2vS5sPj/Oq7UktGYwoCa8WMf7MB8GA1UdIwQYMBaAFLm2vS5sPj/O
+          q7UktGYwoCa8WMf7MA8GA1UdEwEB/wQFMAMBAf8wDQYJKoZIhvcNAQELBQADggGB
+          AFK7NHthOrZUQrHrlt4sxlU47V48oYnItUNPxH/u4bRbVDy28ws4KLSKSg2ZVdTf
+          dFR4hlahBdqIPQL00nxpwrdG7EF86QaeIhf2WIZOSABWvFVkXNXsVvwDwKk0tESz
+          kuPHTLkPcEONmOAPvDOxcgZMJzVM2XDFlK1T0Gjvq+WP0d+KC67NMBhbwEhPyuWX
+          +fMT90YWHbvPIqfWyzPeYzGLHwKvUqWlvgyoM9TrFAf9IcUPgyDs/fJRZuRkPs8Q
+          pZYsYJWQFfLXfAk16c81seQNaGPEbNdvOwKn31prj0cuvFw/bN/fv++Oq7SpzzJf
+          2hQ1aMPq3uk4Py/EpkcH4zjXSi4IJJHVGKCgfdeU0OyywWE7KHMswTPL58Y5XIzc
+          0CIuBkiPNMms5s77hwe/At9gz5A2W6JqgDmucfU733f+M7eakGCaDndDzt+lyNYE
+          F8DmAXrq7qIq0sRuY1hDBM1qmPexKqSqpWTILbPvV14Dn5RxzDSNNt/PMkfBoQEG
+          wQ==
+          -----END CERTIFICATE-----
+          CERT
+          OPENSSL="$(brew --prefix openssl@3)/bin/openssl"
+          test "$("$OPENSSL" x509 -in "$RUNNER_TEMP/recipient.pem" -noout -fingerprint -sha256 | cut -d= -f2)" = "56:91:DB:A9:B0:DF:0E:D6:C7:4F:46:98:52:DB:41:75:F0:D5:B0:C3:B1:4C:A9:15:1C:8A:0B:BA:12:75:B3:5A"
+          for f in "$RUNNER_TEMP"/LocalStudio-*.png "$RUNNER_TEMP/sim-compile.log"; do
+            if [ -f "$f" ]; then
+              "$OPENSSL" cms -encrypt -binary -aes-256-gcm -in "$f" -outform DER -out "dist/$(basename "$f").cms" -recip "$RUNNER_TEMP/recipient.pem" -keyopt rsa_padding_mode:oaep -keyopt rsa_oaep_md:sha256
+            fi
+          done
+          (cd dist && shasum -a 256 *.cms > SHA256SUMS)
+      - name: Upload encrypted test captures
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: local-module-simulator-encrypted
+          path: dist/
+          retention-days: 1
+          if-no-files-found: error
+      - name: Cleanup
+        if: always()
+        run: |
+          if [ -n "${SIM_UDID:-}" ]; then xcrun simctl shutdown "$SIM_UDID" || true; fi
+          rm -rf private-source "$RUNNER_TEMP/LocalStudioTest.app" "$RUNNER_TEMP/main.m" "$RUNNER_TEMP"/LocalStudio-*.png
