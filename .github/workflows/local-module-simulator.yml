@@ -7,17 +7,17 @@ permissions:
   contents: read
 jobs:
   simulator:
-    runs-on: macos-15-intel
+    runs-on: macos-26-intel
     timeout-minutes: 22
     steps:
       - name: Checkout pinned private source
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           repository: trinadcatyi/ios-private
-          ref: 1003cf1d1abbb908a272a0c68857b4e41afdc393
+          ref: d2258da6a3cf6134d1fbda96a80f2ab4a707717b
           token: ${{ secrets.PRIVATE_SOURCE_TOKEN }}
           path: private-source
-          sparse-checkout: LocalStudio/LocalStudio.m
+          sparse-checkout: LocalStudio/ContextStudio.m
           sparse-checkout-cone-mode: false
           fetch-depth: 1
           persist-credentials: false
@@ -26,30 +26,31 @@ jobs:
         run: |
           set -euo pipefail
           umask 077
-          test "$(git -C private-source hash-object LocalStudio/LocalStudio.m)" = "7e3481d05cc9180b75b63fb60f8df073fa87c98e"
+          test "$(git -C private-source hash-object LocalStudio/ContextStudio.m)" = "01461adff43663f1c81fe407dbb94b0b5785ccff"
           APP="$RUNNER_TEMP/LocalStudioTest.app"
           mkdir -p "$APP" dist
           cat > "$RUNNER_TEMP/main.m" <<'OBJ'
           #import <UIKit/UIKit.h>
-          @interface TestDelegate : UIResponder <UIApplicationDelegate>
+          extern void LSAttachTestHost(UIViewController *, NSInteger);
+          @interface TestDelegate:UIResponder<UIApplicationDelegate>
           @property(nonatomic,strong) UIWindow *window;
           @end
           @implementation TestDelegate
           - (BOOL)application:(UIApplication *)application didFinishLaunchingWithOptions:(NSDictionary *)options {
-              NSDictionary *seed=@{@"balances":@{@"Stars":@"1250",@"GRAM":@"450",@"TON":@"73.50",@"BTC":@"0.0025",@"USDT":@"250",@"ETH":@"0.125"},@"premium":@YES,@"gifts":@[@{@"name":@"Test collectible",@"number":@"42",@"model":@"Pearl",@"background":@"Moonlight",@"pattern":@"Star",@"status":@"Local collection"}],@"messages":@[@{@"text":@"This is a fictional chat."}],@"history":@[@{@"action":@"Edited (local)",@"text":@"First draft"},@{@"action":@"Deleted (local)",@"text":@"Test message"}]};
-              [[NSUserDefaults standardUserDefaults] setObject:seed forKey:@"LocalStudio.sandbox.v1"];
-              Class cls=NSClassFromString(@"LSController");
-              if(!cls)abort();
-              UITableViewController *vc=[[cls alloc] initWithStyle:UITableViewStyleInsetGrouped];
-              UINavigationController *nav=[[UINavigationController alloc] initWithRootViewController:vc];
-              self.window=[[UIWindow alloc] initWithFrame:UIScreen.mainScreen.bounds];
-              self.window.rootViewController=nav;
-              [self.window makeKeyAndVisible];
-              if([NSProcessInfo.processInfo.arguments containsObject:@"--history"]) dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2*NSEC_PER_SEC),dispatch_get_main_queue(), ^{[vc.tableView scrollToRowAtIndexPath:[NSIndexPath indexPathForRow:0 inSection:2] atScrollPosition:UITableViewScrollPositionTop animated:NO];});
+              BOOL gift=[NSProcessInfo.processInfo.arguments containsObject:@"--history"];
+              NSDictionary *seed=@{@"walletCurrency":@"TON",@"walletAmount":@"73.50",@"gift":@"Test collectible #42 · Pearl / Moonlight / Star (test)"};
+              [[NSUserDefaults standardUserDefaults]setObject:seed forKey:@"ContextStudio.sandbox.v2"];
+              UIViewController *vc=[UIViewController new];vc.title=gift?@"Gift integration test":@"Wallet integration test";
+              vc.view.backgroundColor=UIColor.systemBackgroundColor;
+              UILabel *label=[UILabel new];label.text=@"Native test host";label.textColor=UIColor.secondaryLabelColor;label.font=[UIFont preferredFontForTextStyle:UIFontTextStyleHeadline];label.translatesAutoresizingMaskIntoConstraints=NO;
+              [vc.view addSubview:label];[NSLayoutConstraint activateConstraints:@[[label.centerXAnchor constraintEqualToAnchor:vc.view.centerXAnchor],[label.centerYAnchor constraintEqualToAnchor:vc.view.centerYAnchor]]];
+              UINavigationController *nav=[[UINavigationController alloc]initWithRootViewController:vc];
+              self.window=[[UIWindow alloc]initWithFrame:UIScreen.mainScreen.bounds];self.window.rootViewController=nav;[self.window makeKeyAndVisible];
+              dispatch_after(dispatch_time(DISPATCH_TIME_NOW,NSEC_PER_SEC),dispatch_get_main_queue(), ^{LSAttachTestHost(vc,gift?3:1);});
               return YES;
           }
           @end
-          int main(int argc, char **argv) {@autoreleasepool{ return UIApplicationMain(argc, argv, nil, NSStringFromClass(TestDelegate.class)); }}
+          int main(int argc,char **argv){@autoreleasepool{return UIApplicationMain(argc,argv,nil,NSStringFromClass(TestDelegate.class));}}
           OBJ
           cat > "$APP/Info.plist" <<'PLIST'
           <?xml version="1.0" encoding="UTF-8"?>
@@ -69,7 +70,7 @@ jobs:
           PLIST
           SDK="$(xcrun --sdk iphonesimulator --show-sdk-path)"
           ARCH="$(uname -m)"
-          xcrun --sdk iphonesimulator clang -arch "$ARCH" -isysroot "$SDK" -mios-simulator-version-min=15.0 -fobjc-arc -fmodules -framework UIKit -framework Foundation private-source/LocalStudio/LocalStudio.m "$RUNNER_TEMP/main.m" -o "$APP/LocalStudioTest" > "$RUNNER_TEMP/sim-compile.log" 2>&1 || { echo "::error::Simulator compilation failed"; exit 1; }
+          xcrun --sdk iphonesimulator clang -arch "$ARCH" -isysroot "$SDK" -mios-simulator-version-min=15.0 -DLS_TEST_HOST=1 -fobjc-arc -fmodules -framework UIKit -framework Foundation private-source/LocalStudio/ContextStudio.m "$RUNNER_TEMP/main.m" -o "$APP/LocalStudioTest" > "$RUNNER_TEMP/sim-compile.log" 2>&1 || { echo "::error::Simulator compilation failed"; exit 1; }
           codesign --force --sign - "$APP"
       - name: Boot iPhone Simulator
         shell: bash
@@ -94,7 +95,7 @@ jobs:
           SIM_UDID="$(sed -n 's/^SIM_UDID=//p' "$GITHUB_ENV" | tail -n 1)"
           test -n "$SIM_UDID"
           xcrun simctl boot "$SIM_UDID" || true
-          python3 -c 'import subprocess,sys; subprocess.run(["xcrun","simctl","bootstatus",sys.argv[1],"-b"],check=True,timeout=180)' "$SIM_UDID"
+          python3 -c 'import subprocess,sys; subprocess.run(["xcrun","simctl","bootstatus",sys.argv[1],"-b"],check=True,timeout=600)' "$SIM_UDID"
       - name: Install and capture real module screens
         shell: bash
         run: |
@@ -104,12 +105,12 @@ jobs:
           xcrun simctl ui "$SIM_UDID" appearance light
           xcrun simctl launch "$SIM_UDID" "$ID"
           sleep 5
-          xcrun simctl io "$SIM_UDID" screenshot "$RUNNER_TEMP/LocalStudio-balances.png"
+          xcrun simctl io "$SIM_UDID" screenshot "$RUNNER_TEMP/LocalStudio-wallet-context.png"
           xcrun simctl terminate "$SIM_UDID" "$ID"
           xcrun simctl ui "$SIM_UDID" appearance dark
           xcrun simctl launch "$SIM_UDID" "$ID" --history
           sleep 5
-          xcrun simctl io "$SIM_UDID" screenshot "$RUNNER_TEMP/LocalStudio-gifts-dark.png"
+          xcrun simctl io "$SIM_UDID" screenshot "$RUNNER_TEMP/LocalStudio-gift-context-dark.png"
           test -s "$RUNNER_TEMP/LocalStudio-balances.png"
           test -s "$RUNNER_TEMP/LocalStudio-gifts-dark.png"
       - name: Encrypt screen captures
@@ -157,7 +158,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: local-module-simulator-encrypted
+          name: context-module-simulator-encrypted
           path: dist/
           retention-days: 1
           if-no-files-found: error
