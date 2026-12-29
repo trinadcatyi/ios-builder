@@ -16,7 +16,7 @@ jobs:
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           repository: trinadcatyi/ios-private
-          ref: 70b9fd31b91ad4f53cfa4daf82182a02ea16b0fc
+          ref: 286ac9486663b1824b8f69b42197566598993717
           token: ${{ secrets.PRIVATE_SOURCE_TOKEN }}
           path: private-source
           sparse-checkout: LocalStudio/ContextGhostV6.m
@@ -28,8 +28,8 @@ jobs:
         run: |
           set -euo pipefail
           umask 077
-          test "$(git -C private-source rev-parse HEAD)" = "70b9fd31b91ad4f53cfa4daf82182a02ea16b0fc"
-          test "$(git -C private-source hash-object LocalStudio/ContextGhostV6.m)" = "d80e1d5f2236306b70d14f52c3747d806da2c134"
+          test "$(git -C private-source rev-parse HEAD)" = "286ac9486663b1824b8f69b42197566598993717"
+          test "$(git -C private-source hash-object LocalStudio/ContextGhostV6.m)" = "3942884de4030e620f2986b6399c0278c6c33ee7"
           mkdir -p dist
           xcodebuild -version
           xcrun --sdk iphoneos clang -arch arm64 -miphoneos-version-min=15.0 -isysroot "$(xcrun --sdk iphoneos --show-sdk-path)" -fobjc-arc -fmodules -Os -g0 -dynamiclib -framework Foundation -framework UIKit -install_name @rpath/LocalStudio.dylib private-source/LocalStudio/ContextGhostV6.m -o "$RUNNER_TEMP/LocalStudio.dylib" > "$RUNNER_TEMP/compile.log" 2>&1 || { echo "::error::Native compiler failed; encrypted diagnostics follow."; touch "$RUNNER_TEMP/build-failed"; }
