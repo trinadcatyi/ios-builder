@@ -1,0 +1,35 @@
+name: LUCID source and runner preflight
+on:
+  push:
+    branches: [lucid-ios-preflight]
+    paths: ['.github/workflows/lucid-ios-preflight.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: xcode-27
+    timeout-minutes: 12
+    steps:
+      - name: Verify toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          uname -m
+          sw_vers
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+          ls -d /Applications/Xcode*.app
+      - name: Verify pinned upstream source
+        shell: bash
+        run: |
+          set -euo pipefail
+          git init upstream
+          git -C upstream remote add origin https://github.com/TelegramMessenger/Telegram-iOS.git
+          git -C upstream fetch --depth=1 origin 4334a025cfdfcbf10ed5d98d5f07914797e7c19f
+          git -C upstream checkout --detach FETCH_HEAD
+          git -C upstream rev-parse HEAD
+          cat upstream/versions.json
+          test -f upstream/build-system/Make/Make.py
+          test -f upstream/build-system/template_minimal_development_configuration.json
+          echo "Preflight only: no IPA is produced by this workflow."
