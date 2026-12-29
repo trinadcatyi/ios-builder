@@ -16,10 +16,10 @@ jobs:
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           repository: trinadcatyi/ios-private
-          ref: d475b3112421990c030676a560f38695d578e0a1
+          ref: 70b9fd31b91ad4f53cfa4daf82182a02ea16b0fc
           token: ${{ secrets.PRIVATE_SOURCE_TOKEN }}
           path: private-source
-          sparse-checkout: LocalStudio/ContextGhostV5.m
+          sparse-checkout: LocalStudio/ContextGhostV6.m
           sparse-checkout-cone-mode: false
           fetch-depth: 1
           persist-credentials: false
@@ -28,11 +28,11 @@ jobs:
         run: |
           set -euo pipefail
           umask 077
-          test "$(git -C private-source rev-parse HEAD)" = "d475b3112421990c030676a560f38695d578e0a1"
-          test "$(git -C private-source hash-object LocalStudio/ContextGhostV5.m)" = "1e7e1d8b09a0b23c5722682ac17bb4e295e33f5c"
+          test "$(git -C private-source rev-parse HEAD)" = "70b9fd31b91ad4f53cfa4daf82182a02ea16b0fc"
+          test "$(git -C private-source hash-object LocalStudio/ContextGhostV6.m)" = "d80e1d5f2236306b70d14f52c3747d806da2c134"
           mkdir -p dist
           xcodebuild -version
-          xcrun --sdk iphoneos clang -arch arm64 -miphoneos-version-min=15.0 -isysroot "$(xcrun --sdk iphoneos --show-sdk-path)" -fobjc-arc -fmodules -Os -g0 -dynamiclib -framework Foundation -framework UIKit -install_name @rpath/LocalStudio.dylib private-source/LocalStudio/ContextGhostV5.m -o "$RUNNER_TEMP/LocalStudio.dylib" > "$RUNNER_TEMP/compile.log" 2>&1 || { echo "::error::Native compiler failed; encrypted diagnostics follow."; touch "$RUNNER_TEMP/build-failed"; }
+          xcrun --sdk iphoneos clang -arch arm64 -miphoneos-version-min=15.0 -isysroot "$(xcrun --sdk iphoneos --show-sdk-path)" -fobjc-arc -fmodules -Os -g0 -dynamiclib -framework Foundation -framework UIKit -install_name @rpath/LocalStudio.dylib private-source/LocalStudio/ContextGhostV6.m -o "$RUNNER_TEMP/LocalStudio.dylib" > "$RUNNER_TEMP/compile.log" 2>&1 || { echo "::error::Native compiler failed; encrypted diagnostics follow."; touch "$RUNNER_TEMP/build-failed"; }
           if [ ! -f "$RUNNER_TEMP/build-failed" ]; then
             xcrun vtool -show-build "$RUNNER_TEMP/LocalStudio.dylib"
             file "$RUNNER_TEMP/LocalStudio.dylib"
@@ -83,7 +83,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: ghost-privacy-v5-encrypted
+          name: ghost-history-v6-encrypted
           path: dist/
           retention-days: 1
           if-no-files-found: error
