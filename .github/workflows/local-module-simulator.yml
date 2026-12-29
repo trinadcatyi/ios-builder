@@ -91,6 +91,8 @@ jobs:
           print('Selected:',a[:3])
           with open(os.environ['GITHUB_ENV'],'a') as f:f.write('SIM_UDID='+a[3]+'\n')
           PY
+          SIM_UDID="$(sed -n 's/^SIM_UDID=//p' "$GITHUB_ENV" | tail -n 1)"
+          test -n "$SIM_UDID"
           xcrun simctl boot "$SIM_UDID" || true
           xcrun simctl bootstatus "$SIM_UDID" -b
       - name: Install and capture real module screens
