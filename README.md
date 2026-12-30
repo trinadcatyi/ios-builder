@@ -10,6 +10,18 @@ A standalone public native iOS build probe using Xcode's iPhoneOS SDK on GitHub 
 - **Diagnostic - public IPA only** and **Diagnostic - public iOS Simulator only** are manual-only standalone probes. They do not run for a normal combined build.
 - One job means one runner allocation per attempt, not instant or queue-free CI. A failed retry may require another runner.
 
+## Offline checks for the standalone public probes
+
+The two manual public diagnostic workflows target the standard ARM64 `xcode-27` image and explicitly select Xcode 27.1. They stop if the installed version, architecture, or relevant SDK differs. The simulator diagnostic selects an available iOS 27.1 iPhone rather than an incompatible newer runtime.
+
+From the repository root, with Python 3, PyYAML, Bash and OpenSSL 3 installed:
+
+```sh
+python3 -m unittest discover -v -s tests
+```
+
+The tests check the public workflows, Bash syntax, simulated toolchain preflight, synthetic simulator manifests, and the existing public CMS artifact format with a fixed public fixture and ephemeral test keys. The CMS tests cover round-trip recovery, randomized encryption, wrong-key rejection and a corrupted artifact. They do not read the repository certificate, fetch confidential inputs, require GitHub secrets or start a CI run. A real macOS run is still necessary to verify Xcode compilation and simulator behavior. These checks do not apply to the separate private integration workflow.
+
 ## Security and cost
 - Public repository: source, commit history and logs can be seen by others. Encryption protects the contents of the uploaded IPA, not repository source or build-time data. Initial run 1 was a non-confidential public probe.
 - The build uses a standard GitHub-hosted macOS runner, read-only repository permissions, commit-pinned actions, no persisted checkout credentials, and no pull-request trigger. Combined runs and reruns are restricted to the repository owner on main; the reviewed fixture commit, public build scripts, bundle metadata and encryption recipient are pinned. These checks are defense in depth, not a substitute for repository-level permissions.
