@@ -78,6 +78,32 @@ class PublicProbeTests(unittest.TestCase):
                     self.assertEqual(len(checks), 1)
                     self.assertIn('= "Xcode 27.1"', checks[0])
 
+    def run_mock_preflight(self, version, sdk, architecture):
+        workflow = self.workflow("build-ipa.yml")
+        step = next(s for s in workflow["jobs"]["build"]["steps"]
+                    if s.get("name") == "Verify Xcode 27.1 and ARM64 environment")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            for tool, output in (("uname", architecture), ("xcodebuild", version),
+                                 ("xcrun", sdk)):
+                script = root / tool
+                script.write_text("#!/bin/sh\nprintf '%s\\n' \"" + output + "\"\n")
+                script.chmod(0o700)
+            return subprocess.run(["bash", "-c", step["run"]], text=True, capture_output=True,
+                                  env={**os.environ, "PATH": tmp + os.pathsep + os.environ["PATH"],
+                                       "DEVELOPER_DIR": tmp})
+
+    def test_preflight_accepts_expected_toolchain(self):
+        result = self.run_mock_preflight("Xcode 27.1", "27.1", "arm64")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_preflight_rejects_other_toolchain_or_architecture(self):
+        for args in (("Xcode 27.2", "27.1", "arm64"),
+                     ("Xcode 27.1", "27.2", "arm64"),
+                     ("Xcode 27.1", "27.1", "x86_64")):
+            with self.subTest(args=args):
+                self.assertNotEqual(self.run_mock_preflight(*args).returncode, 0)
+
     def select_simulator(self, devices):
         workflow = self.workflow("simulator-probe.yml")
         step = next(s for s in workflow["jobs"]["simulator"]["steps"]
