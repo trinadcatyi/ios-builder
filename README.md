@@ -10,6 +10,10 @@ A standalone public native iOS build probe using Xcode's iPhoneOS SDK on GitHub 
 - **Diagnostic - public IPA only** and **Diagnostic - public iOS Simulator only** are manual-only standalone probes. They do not run for a normal combined build.
 - One job means one runner allocation per attempt, not instant or queue-free CI. A failed retry may require another runner.
 
+## Real public audit run (audit branch only)
+
+Select the `audit/public-probe-checks` branch in the manual dispatch dialog for each existing workflow: **Diagnostic - public IPA only** and **Diagnostic - public iOS Simulator only**. These audit-branch jobs require the repository owner and use the standard `xcode-27` runner. They have no private-source inputs and do not upload artifacts or create caches. Instead, they check and hash the locally built public outputs and verify a byte-for-byte CMS round trip with ephemeral test certificates. The temporary outputs are not downloadable after the runner terminates. Inspect the public job results for the real Xcode and SDK version, compilation, simulator launch, and integrity checks. The existing main branch is unchanged.
+
 ## Offline checks for the standalone public probes
 
 The two manual public diagnostic workflows target the standard ARM64 `xcode-27` image and explicitly select Xcode 27.1. They stop if the installed version, architecture, or relevant SDK differs. The simulator diagnostic selects an available iOS 27.1 iPhone rather than an incompatible newer runtime.
