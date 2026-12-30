@@ -6,12 +6,12 @@ permissions:
   contents: read
 
 concurrency:
-  group: ipa-build-main
+  group: public-ipa-audit
   cancel-in-progress: true
 
 jobs:
   build:
-    if: github.repository == 'trinadcatyi/ios-builder' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner
+    if: github.repository == 'trinadcatyi/ios-builder' && github.ref == 'refs/heads/audit/public-probe-checks' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner
     runs-on: xcode-27
     env:
       DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer
@@ -30,33 +30,24 @@ jobs:
           printf '%s\n' "$version"
           test "$(printf '%s\n' "$version" | sed -n '1p')" = "Xcode 27.1"
           test "$(xcrun --sdk iphoneos --show-sdk-version)" = 27.1
-      - name: Check encryption recipient
-        run: |
-          set -euo pipefail
-          OPENSSL="$(brew --prefix openssl@3)/bin/openssl"
-          expected="CF:43:4A:90:24:1E:68:F5:3A:A5:CB:DD:65:73:9A:52:E7:29:73:5F:FE:90:B9:8B:E9:B0:26:96:0D:EA:2F:A4"
-          actual="$("$OPENSSL" x509 -in security/recipient.pem -noout -fingerprint -sha256 | cut -d= -f2)"
-          test "$actual" = "$expected"
-          "$OPENSSL" x509 -in security/recipient.pem -checkend 0 -noout
       - name: Build and verify unsigned iPhone IPA
         run: bash scripts/build-probe.sh
-      - name: Encrypt IPA before artifact upload (AES-256-GCM)
+      - name: Verify public IPA encryption round trip and integrity on runner
         run: |
           set -euo pipefail
-          OPENSSL="$(brew --prefix openssl@3)/bin/openssl"
           umask 077
-          "$OPENSSL" cms -encrypt -binary -aes-256-gcm \
-            -in dist/IPAProbe.ipa -outform DER -out dist/IPAProbe.ipa.cms \
-            -recip security/recipient.pem -keyopt rsa_padding_mode:oaep -keyopt rsa_oaep_md:sha256
-          test -s dist/IPAProbe.ipa.cms
-          rm -f dist/IPAProbe.ipa dist/IPAProbe.ipa.sha256
-          (cd dist && shasum -a 256 IPAProbe.ipa.cms > IPAProbe.ipa.cms.sha256)
-      - name: Upload encrypted test IPA only
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: IPAProbe-encrypted-arm64
-          path: |
-            dist/IPAProbe.ipa.cms
-            dist/IPAProbe.ipa.cms.sha256
-          retention-days: 1
-          if-no-files-found: error
+          OPENSSL=/opt/homebrew/opt/openssl@3/bin/openssl
+          "$OPENSSL" version
+          tmp="$(mktemp -d "$RUNNER_TEMP/public-ipa-audit.XXXXXX")"
+          trap 'rm -rf "$tmp"' EXIT
+          "$OPENSSL" req -x509 -newkey rsa:3072 -nodes -days 1 \
+            -subj /CN=Public-IPADiagnostic/ -out "$tmp/test.pem" -keyout "$tmp/test.key" 2>/dev/null
+          "$OPENSSL" cms -encrypt -binary -aes-256-gcm -in dist/IPAProbe.ipa \
+            -outform DER -out "$tmp/IPAProbe.ipa.cms" -recip "$tmp/test.pem" \
+            -keyopt rsa_padding_mode:oaep -keyopt rsa_oaep_md:sha256
+          "$OPENSSL" cms -decrypt -binary -inform DER -in "$tmp/IPAProbe.ipa.cms" \
+            -recip "$tmp/test.pem" -inkey "$tmp/test.key" -out "$tmp/recovered.ipa"
+          cmp dist/IPAProbe.ipa "$tmp/recovered.ipa"
+          unzip -tq "$tmp/recovered.ipa"
+          shasum -a 256 dist/IPAProbe.ipa "$tmp/recovered.ipa" "$tmp/IPAProbe.ipa.cms"
+          echo "Public IPA compiled, encrypted and recovered byte-for-byte. No artifact uploaded."
