@@ -4,19 +4,30 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: simulator-probe
+  group: public-simulator-audit
   cancel-in-progress: true
 jobs:
   simulator:
-    if: github.repository == 'trinadcatyi/ios-builder' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner
-    runs-on: macos-15
+    if: github.repository == 'trinadcatyi/ios-builder' && github.ref == 'refs/heads/main' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner
+    runs-on: xcode-27
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer
     timeout-minutes: 12
     steps:
       - name: Checkout public demo
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
           persist-credentials: false
-      - name: Verify Xcode and choose available iPhone Simulator
+      - name: Verify Xcode 27.1 and ARM64 environment
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          test -d "$DEVELOPER_DIR"
+          version="$(xcodebuild -version)"
+          printf '%s\n' "$version"
+          test "$(printf '%s\n' "$version" | sed -n '1p')" = "Xcode 27.1"
+          test "$(xcrun --sdk iphonesimulator --show-sdk-version)" = 27.1
+      - name: Choose available iOS 27.1 iPhone Simulator
         run: |
           set -euo pipefail
           sw_vers
@@ -34,6 +45,8 @@ jobs:
               if ".iOS-" not in runtime:
                   continue
               version = tuple(map(int, re.findall(r"\d+", runtime.rsplit(".iOS-", 1)[1])))
+              if version[:2] != (27, 1):
+                  continue
               for d in devices:
                   if d.get("isAvailable") and d["name"].startswith("iPhone"):
                       name = d["name"]
@@ -42,7 +55,7 @@ jobs:
                       tier = 3 if "Pro Max" in name else 2 if "Pro" in name else 1
                       choices.append((model_rank, tier, version, name, d["udid"], runtime))
           if not choices:
-              raise SystemExit("No available iPhone Simulator runtime")
+              raise SystemExit("No available iOS 27.1 iPhone Simulator runtime")
           selected = max(choices)
           print("Selected:", selected[3], selected[5])
           with open(os.environ["GITHUB_ENV"], "a") as f:
@@ -81,13 +94,25 @@ jobs:
           test -s simulator-result/IPAProbe-simulator.png
           file simulator-result/IPAProbe-simulator.png
           echo "Simulator installed and launched the demo; process remained alive."
-      - name: Upload public demo screenshot
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: IPAProbe-simulator-screenshot
-          path: simulator-result/IPAProbe-simulator.png
-          retention-days: 1
-          if-no-files-found: error
+      - name: Verify public screenshot on runner
+        run: |
+          set -euo pipefail
+          png=simulator-result/IPAProbe-simulator.png
+          sips -g pixelWidth -g pixelHeight "$png"
+          umask 077
+          OPENSSL=/opt/homebrew/opt/openssl@3/bin/openssl
+          tmp="$(mktemp -d "$RUNNER_TEMP/public-png-audit.XXXXXX")"
+          trap 'rm -rf "$tmp"' EXIT
+          "$OPENSSL" req -x509 -newkey rsa:3072 -nodes -days 1 \
+            -subj /CN=Public-SimulatorDiagnostic/ -out "$tmp/test.pem" -keyout "$tmp/test.key" 2>/dev/null
+          "$OPENSSL" cms -encrypt -binary -aes-256-gcm -in "$png" \
+            -outform DER -out "$tmp/screenshot.cms" -recip "$tmp/test.pem" \
+            -keyopt rsa_padding_mode:oaep -keyopt rsa_oaep_md:sha256
+          "$OPENSSL" cms -decrypt -binary -inform DER -in "$tmp/screenshot.cms" \
+            -recip "$tmp/test.pem" -inkey "$tmp/test.key" -out "$tmp/recovered.png"
+          cmp "$png" "$tmp/recovered.png"
+          shasum -a 256 "$png" "$tmp/recovered.png" "$tmp/screenshot.cms"
+          echo "Public simulator screenshot generated, encrypted and recovered byte-for-byte. No artifact uploaded."
       - name: Shut down simulator
         if: always()
         run: |
