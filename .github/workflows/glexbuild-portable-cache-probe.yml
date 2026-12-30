@@ -1,0 +1,44 @@
+name: GlexBuild public-only portable cache probe
+on:
+  push:
+    branches: [experimental/glexbuild-portable-probe]
+    paths: ['.github/workflows/glexbuild-portable-cache-probe.yml']
+permissions:
+  contents: read
+concurrency:
+  group: glexbuild-public-cache-${{ github.run_id }}
+  cancel-in-progress: false
+jobs:
+  seed:
+    if: ${{ github.repository == 'trinadcatyi/ios-builder' && github.event.repository.private == false && github.actor == 'trinadcatyi' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Build this public fixture on the seed runner
+        run: bash ci/public-fixture-probe.sh seed
+      - name: Save public fixture ciphertext only
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ${{ runner.temp }}/glexbuild-public-fixture-cache.gbc
+          key: glexbuild-public-fixture-${{ github.run_id }}
+  restore:
+    needs: seed
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Restore exact public fixture ciphertext on a fresh runner
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ${{ runner.temp }}/glexbuild-public-fixture-cache.gbc
+          key: glexbuild-public-fixture-${{ github.run_id }}
+          fail-on-cache-miss: true
+      - name: Authenticate, restore and measure real cache hits on the new runner
+        run: bash ci/public-fixture-probe.sh restore

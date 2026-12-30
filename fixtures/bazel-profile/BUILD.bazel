@@ -1,0 +1,3 @@
+genrule(name = "first", srcs = ["input.txt"], outs = ["first.txt"], cmd = "cat $(location input.txt) > $@")
+genrule(name = "second", outs = ["second.txt"], cmd = "printf 'independent\\n' > $@")
+genrule(name = "result", srcs = [":first", ":second"], outs = ["result.txt"], cmd = "cat $(SRCS) > $@")

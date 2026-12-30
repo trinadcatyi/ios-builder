@@ -1,0 +1,1 @@
+module(name = "glexbuild_profile_fixture", version = "0.1.0")

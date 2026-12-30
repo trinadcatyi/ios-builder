@@ -1,0 +1,16 @@
+[project]
+name = "glexbuild"
+version = "0.2.0"
+description = "Local-first reproducible build planning, diagnostics and artifact verification"
+requires-python = ">=3.11"
+[project.scripts]
+glexbuild = "glexbuild.cli:main"
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+[tool.setuptools]
+packages = ["glexbuild"]
+[tool.setuptools.package-data]
+glexbuild = ["profiles.json"]
+[project.optional-dependencies]
+cache = ["cryptography==50.0.0"]
