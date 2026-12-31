@@ -75,7 +75,37 @@ jobs:
           private="$RUNNER_TEMP/glexgram-private"
           [[ -n "$VAULT_DEPLOY_KEY" && -n "$GLEXGRAM_SOURCE_KEY_B64" ]]
           # Dedicated repository-scoped read-only key; fixed host and commit.
-          printf '%s\n' "$VAULT_DEPLOY_KEY" > "$private/vault-deploy"
+          # Wrapped temporary key, authenticated under the existing source key
+          # with a distinct protocol domain. Plaintext is created only here,
+          # after required deployment approval, and never emitted to logs.
+          cat > "$private/unseal-vault-key.swift" <<'SWIFT'
+          import Foundation
+          import CryptoKit
+          do {
+              let env = ProcessInfo.processInfo.environment
+              guard let key = Data(base64Encoded: env["GLEXGRAM_SOURCE_KEY_B64"] ?? ""),
+                    key.count == 32,
+                    let combined = Data(base64Encoded: env["VAULT_DEPLOY_KEY"] ?? ""),
+                    combined.count >= 28, CommandLine.arguments.count == 2 else {
+                  throw NSError(domain: "VaultKey", code: 1)
+              }
+              let aad = Data("GlexGram|ios-builder|glexgram-ci|temporary-read-only-deploy-key:v1".utf8)
+              let box = try AES.GCM.SealedBox(combined: combined)
+              let plain = try AES.GCM.open(box, using: SymmetricKey(data: key), authenticating: aad)
+              guard plain.starts(with: Data("-----BEGIN OPENSSH PRIVATE KEY-----".utf8)),
+                    plain.count < 4096 else {
+                  throw NSError(domain: "VaultKey", code: 2)
+              }
+              let output = URL(fileURLWithPath: CommandLine.arguments[1])
+              try plain.write(to: output, options: [.atomic])
+              try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: output.path)
+          } catch {
+              FileHandle.standardError.write(Data("Wrapped vault credential authentication failed.\n".utf8))
+              exit(1)
+          }
+          SWIFT
+          xcrun swift "$private/unseal-vault-key.swift" "$private/vault-deploy" >"$private/vault-unseal.log" 2>&1 || { echo 'Vault credential authentication failed.'; exit 1; }
+          rm -f "$private/unseal-vault-key.swift" "$private/vault-unseal.log"
           unset VAULT_DEPLOY_KEY
           printf '%s\n' 'github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl' > "$private/vault-known-hosts"
           chmod 600 "$private/vault-deploy" "$private/vault-known-hosts"
