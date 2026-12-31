@@ -63,7 +63,7 @@ jobs:
       - name: Retrieve and authenticate the exact encrypted candidate
         shell: bash
         env:
-          VAULT_READ_TOKEN: ${{ secrets.GLEXGRAM_VAULT_READ_TOKEN }}
+          VAULT_DEPLOY_KEY: ${{ secrets.GLEXGRAM_VAULT_DEPLOY_KEY }}
           GLEXGRAM_SOURCE_KEY_B64: ${{ secrets.GLEXGRAM_SOURCE_KEY_B64 }}
           API_ID: ${{ secrets.GLEXGRAM_API_ID }}
           API_HASH: ${{ secrets.GLEXGRAM_API_HASH }}
@@ -73,13 +73,21 @@ jobs:
           set +x
           umask 077
           private="$RUNNER_TEMP/glexgram-private"
-          [[ -n "$VAULT_READ_TOKEN" && -n "$GLEXGRAM_SOURCE_KEY_B64" ]]
-          # Fixed private-vault path and exact commit. No arbitrary workload URL.
-          curl --fail --silent --show-error --location \
-            -H "Authorization: Bearer $VAULT_READ_TOKEN" -H 'Accept: application/vnd.github.raw+json' \
-            "https://api.github.com/repos/trinadcatyi/glexgram-ci/contents/GlexGram-13.5-d16be714-encrypted-native-feature-candidate.zip?ref=$GLEXGRAM_SOURCE_VAULT_REF" \
-            -o "$private/candidate.zip" 2>"$private/download.log" || { echo 'Private candidate retrieval failed.'; exit 1; }
-          unset VAULT_READ_TOKEN
+          [[ -n "$VAULT_DEPLOY_KEY" && -n "$GLEXGRAM_SOURCE_KEY_B64" ]]
+          # Dedicated repository-scoped read-only key; fixed host and commit.
+          printf '%s\n' "$VAULT_DEPLOY_KEY" > "$private/vault-deploy"
+          unset VAULT_DEPLOY_KEY
+          printf '%s\n' 'github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl' > "$private/vault-known-hosts"
+          chmod 600 "$private/vault-deploy" "$private/vault-known-hosts"
+          (
+            trap 'rm -f "$private/vault-deploy"' EXIT
+            export GIT_SSH_COMMAND="ssh -i '$private/vault-deploy' -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile='$private/vault-known-hosts' -o BatchMode=yes"
+            git init -q "$private/vault" && git -C "$private/vault" remote add origin git@github.com:trinadcatyi/glexgram-ci.git
+            git -C "$private/vault" fetch --depth 1 --no-tags origin "$GLEXGRAM_SOURCE_VAULT_REF"
+            [[ "$(git -C "$private/vault" rev-parse FETCH_HEAD)" == "$GLEXGRAM_SOURCE_VAULT_REF" ]]
+            git -C "$private/vault" show "$GLEXGRAM_SOURCE_VAULT_REF:GlexGram-13.5-d16be714-encrypted-native-feature-candidate.zip" > "$private/candidate.zip"
+          ) >"$private/download.log" 2>&1 || { echo 'Private candidate retrieval failed.'; exit 1; }
+          rm -rf "$private/vault" "$private/vault-known-hosts"
           actual="$(shasum -a 256 "$private/candidate.zip" | awk '{print $1}')"
           [[ "$actual" == "$GLEXGRAM_CANDIDATE_SHA256" ]]
           python3 - "$private" <<'PY'
