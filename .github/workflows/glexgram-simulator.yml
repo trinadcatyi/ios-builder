@@ -10,10 +10,10 @@ jobs:
   native:
     # Do not allocate a runner until the repository owner has verified that this
     # workload and artifact storage qualify for the authorized zero-cost usage.
-    if: github.repository == 'trinadcatyi/ios-builder' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/experimental/glexgram-simulator-13.5') && vars.GLEXGRAM_ZERO_COST_CONFIRMED == 'YES'
+    if: github.repository == 'trinadcatyi/ios-builder' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && github.ref == 'refs/heads/main' && vars.GLEXGRAM_ZERO_COST_CONFIRMED == 'YES'
     runs-on: xcode-27
     timeout-minutes: 180
-    environment: glexgram-simulator
+    environment: glexgram-build
     env:
       DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer
       GLEXGRAM_APPETIZE_TARGET_OS: '27.2'
