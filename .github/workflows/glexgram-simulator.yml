@@ -19,8 +19,8 @@ jobs:
       GLEXGRAM_APPETIZE_TARGET_OS: '27.2'
       GLEXGRAM_ARTIFACT_RECIPIENT_FINGERPRINT: CF:43:4A:90:24:1E:68:F5:3A:A5:CB:DD:65:73:9A:52:E7:29:73:5F:FE:90:B9:8B:E9:B0:26:96:0D:EA:2F:A4
       GLEXGRAM_MAX_ARTIFACT_BYTES: ${{ vars.GLEXGRAM_MAX_ARTIFACT_BYTES }}
-      GLEXGRAM_SOURCE_VAULT_REF: af6bb74de98591d2289625655dbbab74674a6aea
-      GLEXGRAM_CANDIDATE_SHA256: 9953464523aefd1e9bbc6209d9c8938a80d2101add429983cf8501c6b2648c17
+      GLEXGRAM_SOURCE_VAULT_REF: 6b3f8f1d1ea83025b1425869fc1e48d5993a66d9
+      GLEXGRAM_CANDIDATE_SHA256: 6b680719ae2d2b2b07245b99a5430215645292415b27f08587b3d0f16d1eaa4a
     steps:
       - name: Checkout reviewed public build harness
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
@@ -85,7 +85,7 @@ jobs:
             git init -q "$private/vault" && git -C "$private/vault" remote add origin git@github.com:trinadcatyi/glexgram-ci.git
             git -C "$private/vault" fetch --depth 1 --no-tags origin "$GLEXGRAM_SOURCE_VAULT_REF"
             [[ "$(git -C "$private/vault" rev-parse FETCH_HEAD)" == "$GLEXGRAM_SOURCE_VAULT_REF" ]]
-            git -C "$private/vault" show "$GLEXGRAM_SOURCE_VAULT_REF:GlexGram-13.5-d16be714-encrypted-native-feature-candidate.zip" > "$private/candidate.zip"
+            git -C "$private/vault" show "$GLEXGRAM_SOURCE_VAULT_REF:GlexGram-13.5-887f299f-encrypted-native-feature-candidate.zip" > "$private/candidate.zip"
           ) >"$private/download.log" 2>&1 || { echo 'Private candidate retrieval failed.'; exit 1; }
           rm -rf "$private/vault" "$private/vault-known-hosts"
           actual="$(shasum -a 256 "$private/candidate.zip" | awk '{print $1}')"
@@ -128,6 +128,7 @@ jobs:
           git apply --index --whitespace=nowarn "$private/feature.patch" >>"$private/source.log" 2>&1
           [[ "$(git write-tree)" == "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["tree"])' "$private/manifest.json")" ]]
           rm -f "$private/feature.patch"
+          python3 GlexGramQA/test-webrtc-header-labels.py >"$private/webrtc-preflight.log" 2>&1 || { echo 'WebRTC header regression preflight failed.'; exit 1; }
           git submodule update --init --recursive --jobs 3 >>"$private/source.log" 2>&1
           echo 'Pinned encrypted GlexGram 13.5 source authenticated.'
       - name: Build ARM64 simulator with all upstream extensions
