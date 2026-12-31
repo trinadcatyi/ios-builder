@@ -1,1 +1,0 @@
-Private integration smoke test request 009 - verify rotated read-only credential and hardened synthetic fixture

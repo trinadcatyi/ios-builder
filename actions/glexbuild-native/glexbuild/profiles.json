@@ -1,0 +1,8 @@
+{
+  "schema": 1,
+  "profiles": [
+    {"id":"linux-local","platform":"Linux","arch":"native","xcode":null,"sdk":null,"build":null,"runner":null},
+    {"id":"xcode-27.1-arm64","platform":"Darwin","arch":"arm64","xcode":"27.1","sdk":"27.1","build":"27A9275","runner":"xcode-27"},
+    {"id":"xcode-26.6-intel","platform":"Darwin","arch":"x86_64","xcode":"26.6","sdk":"26.5","build":"17F113","runner":"macos-26-intel"}
+  ]
+}

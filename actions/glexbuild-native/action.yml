@@ -1,0 +1,17 @@
+name: GlexBuild native toolchain preflight
+description: Validate the exact Xcode build, host CPU and device/simulator SDK before app compilation.
+inputs:
+  profile:
+    description: Exact GlexBuild native profile ID
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Validate toolchain (no application credentials)
+      shell: bash
+      env:
+        GLEXBUILD_PROFILE: ${{ inputs.profile }}
+      run: |
+        set -euo pipefail
+        cd "$GITHUB_ACTION_PATH"
+        PYTHONDONTWRITEBYTECODE=1 python3 -m glexbuild.native_preflight --profile "$GLEXBUILD_PROFILE"
