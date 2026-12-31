@@ -1,0 +1,63 @@
+name: GlexBuild native public project
+on:
+  workflow_dispatch:
+    inputs:
+      profile:
+        type: choice
+        options: [xcode-27.1-arm64, xcode-26.6-intel]
+        required: true
+      project:
+        description: Committed public project directory under projects/
+        type: string
+        required: true
+      system:
+        type: choice
+        options: [xcode, bazel, swiftpm]
+        required: true
+      action:
+        type: choice
+        options: [build, test]
+        required: true
+      target:
+        description: Explicit Bazel target if applicable
+        type: string
+      scheme:
+        description: Explicit Xcode scheme if applicable
+        type: string
+      simulator_udid:
+        description: Concrete simulator UDID for Xcode XCTest
+        type: string
+      free_runner_confirmed:
+        description: Confirm this is a standard free runner and repository-associated public source
+        type: boolean
+        default: false
+        required: true
+permissions:
+  contents: read
+concurrency:
+  group: public-native-build
+  cancel-in-progress: false
+jobs:
+  native:
+    if: ${{ github.repository == 'trinadcatyi/ios-builder' && github.actor == 'trinadcatyi' && inputs.free_runner_confirmed }}
+    runs-on: ${{ inputs.profile == 'xcode-26.6-intel' && 'macos-26-intel' || 'xcode-27' }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+          submodules: false
+      - name: Build or test the tracked public project
+        shell: bash
+        env:
+          PROFILE: ${{ inputs.profile }}
+          PROJECT: ${{ inputs.project }}
+          SYSTEM: ${{ inputs.system }}
+          ACTION: ${{ inputs.action }}
+          TARGET: ${{ inputs.target }}
+          SCHEME: ${{ inputs.scheme }}
+          SIMULATOR_UDID: ${{ inputs.simulator_udid }}
+          PYTHONPATH: ${{ github.workspace }}/actions/glexbuild-native
+        run: |
+          set -euo pipefail
+          python3 -m glexbuild.public_workload --profile "$PROFILE" --project "$PROJECT" --system "$SYSTEM" --action "$ACTION" --target "$TARGET" --scheme "$SCHEME" --simulator-udid "$SIMULATOR_UDID"
