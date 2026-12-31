@@ -19,8 +19,8 @@ jobs:
       GLEXGRAM_APPETIZE_TARGET_OS: '27.2'
       GLEXGRAM_ARTIFACT_RECIPIENT_FINGERPRINT: CF:43:4A:90:24:1E:68:F5:3A:A5:CB:DD:65:73:9A:52:E7:29:73:5F:FE:90:B9:8B:E9:B0:26:96:0D:EA:2F:A4
       GLEXGRAM_MAX_ARTIFACT_BYTES: ${{ vars.GLEXGRAM_MAX_ARTIFACT_BYTES }}
-      GLEXGRAM_SOURCE_VAULT_REF: 6b3f8f1d1ea83025b1425869fc1e48d5993a66d9
-      GLEXGRAM_CANDIDATE_SHA256: 6b680719ae2d2b2b07245b99a5430215645292415b27f08587b3d0f16d1eaa4a
+      GLEXGRAM_SOURCE_VAULT_REF: 7accf390f8fa5ed33e280e942c3d22f8ac3b8222
+      GLEXGRAM_CANDIDATE_SHA256: 004cc7395eb2d0dc424e8b426e1524551025859dbbed7d54588d403735f0489e
     steps:
       - name: Checkout reviewed public build harness
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
@@ -115,7 +115,7 @@ jobs:
             git init -q "$private/vault" && git -C "$private/vault" remote add origin git@github.com:trinadcatyi/glexgram-ci.git
             git -C "$private/vault" fetch --depth 1 --no-tags origin "$GLEXGRAM_SOURCE_VAULT_REF"
             [[ "$(git -C "$private/vault" rev-parse FETCH_HEAD)" == "$GLEXGRAM_SOURCE_VAULT_REF" ]]
-            git -C "$private/vault" show "$GLEXGRAM_SOURCE_VAULT_REF:GlexGram-13.5-887f299f-encrypted-native-feature-candidate.zip" > "$private/candidate.zip"
+            git -C "$private/vault" show "$GLEXGRAM_SOURCE_VAULT_REF:GlexGram-13.5-b3b9eb3e-encrypted-native-feature-candidate.zip" > "$private/candidate.zip"
           ) >"$private/download.log" 2>&1 || { echo 'Private candidate retrieval failed.'; exit 1; }
           rm -rf "$private/vault" "$private/vault-known-hosts"
           actual="$(shasum -a 256 "$private/candidate.zip" | awk '{print $1}')"
