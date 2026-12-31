@@ -19,8 +19,8 @@ jobs:
       GLEXGRAM_APPETIZE_TARGET_OS: '27.2'
       GLEXGRAM_ARTIFACT_RECIPIENT_FINGERPRINT: CF:43:4A:90:24:1E:68:F5:3A:A5:CB:DD:65:73:9A:52:E7:29:73:5F:FE:90:B9:8B:E9:B0:26:96:0D:EA:2F:A4
       GLEXGRAM_MAX_ARTIFACT_BYTES: ${{ vars.GLEXGRAM_MAX_ARTIFACT_BYTES }}
-      GLEXGRAM_SOURCE_VAULT_REF: ${{ vars.GLEXGRAM_SOURCE_VAULT_REF }}
-      GLEXGRAM_CANDIDATE_SHA256: ${{ vars.GLEXGRAM_CANDIDATE_SHA256 }}
+      GLEXGRAM_SOURCE_VAULT_REF: af6bb74de98591d2289625655dbbab74674a6aea
+      GLEXGRAM_CANDIDATE_SHA256: 9953464523aefd1e9bbc6209d9c8938a80d2101add429983cf8501c6b2648c17
     steps:
       - name: Checkout reviewed public build harness
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
@@ -77,7 +77,7 @@ jobs:
           # Fixed private-vault path and exact commit. No arbitrary workload URL.
           curl --fail --silent --show-error --location \
             -H "Authorization: Bearer $VAULT_READ_TOKEN" -H 'Accept: application/vnd.github.raw+json' \
-            "https://api.github.com/repos/trinadcatyi/glexgram-ci/contents/candidate/GlexGram-13.5-candidate.zip?ref=$GLEXGRAM_SOURCE_VAULT_REF" \
+            "https://api.github.com/repos/trinadcatyi/glexgram-ci/contents/GlexGram-13.5-d16be714-encrypted-native-feature-candidate.zip?ref=$GLEXGRAM_SOURCE_VAULT_REF" \
             -o "$private/candidate.zip" 2>"$private/download.log" || { echo 'Private candidate retrieval failed.'; exit 1; }
           unset VAULT_READ_TOKEN
           actual="$(shasum -a 256 "$private/candidate.zip" | awk '{print $1}')"
