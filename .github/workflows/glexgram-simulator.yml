@@ -12,7 +12,7 @@ jobs:
     # workload and artifact storage qualify for the authorized zero-cost usage.
     if: github.repository == 'trinadcatyi/ios-builder' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && github.ref == 'refs/heads/main' && vars.GLEXGRAM_ZERO_COST_CONFIRMED == 'YES'
     runs-on: xcode-27
-    timeout-minutes: 180
+    timeout-minutes: 360
     environment: glexgram-build
     env:
       DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer
@@ -187,23 +187,6 @@ jobs:
           xcrun simctl boot "$GLEXGRAM_SIMULATOR_UDID" >/dev/null 2>&1 || true
           xcrun simctl bootstatus "$GLEXGRAM_SIMULATOR_UDID" -b >/dev/null
           GLEXGRAM_SIMULATOR_MODE=build GLEXGRAM_SIMULATOR_PAYLOAD_DIR="$private/package-payload" GLEXGRAM_EXPORT_APPETIZE=0 bash GlexGramQA/simulator-on-macos.sh
-      - name: Launch simulator and capture its primary display independently
-        if: always() && !cancelled() && steps.native_build.outcome == 'success'
-        shell: bash
-        run: |
-          set -euo pipefail
-          umask 077
-          private="$RUNNER_TEMP/glexgram-private"
-          cd "$private/native"
-          if ! GLEXGRAM_SIMULATOR_MODE=smoke GLEXGRAM_SIMULATOR_PAYLOAD_DIR="$private/package-payload" GLEXGRAM_EXPORT_APPETIZE=0 bash GlexGramQA/simulator-on-macos.sh >"$private/startup-smoke.log" 2>&1; then
-            if [[ ! -s "$GLEXGRAM_ARTIFACT_OUTPUT/simulator-startup-error.log.cms" ]]; then
-              "$GLEXGRAM_OPENSSL" cms -encrypt -binary -aes-256-gcm -in "$private/startup-smoke.log" -outform DER -out "$private/startup-error.cms" -recip "$GLEXGRAM_ARTIFACT_RECIPIENT" -keyopt rsa_padding_mode:oaep -keyopt rsa_oaep_md:sha256
-              mv "$private/startup-error.cms" "$GLEXGRAM_ARTIFACT_OUTPUT/simulator-startup-error.log.cms"
-            fi
-            echo 'Startup smoke failed; encrypted diagnostics retained. Package and XCTest remain independent.' >&2
-            exit 1
-          fi
-          echo 'Simulator launch and primary-display screenshot confirmed; encrypted frame retained.'
       - name: Preflight and seal the ARM64 simulator package independently
         if: always() && !cancelled() && steps.native_build.outcome == 'success'
         shell: bash
@@ -214,10 +197,9 @@ jobs:
           cd "$private/native"
           app="bazel-bin/Telegram/Telegram.app"
           if [[ ! -d "$app" ]]; then
-            # Reuse the exact app already extracted for the native smoke test.
+            # Reuse the exact app already extracted by the build step.
             app="$private/package-payload/Payload/Telegram.app"
             test -d "$app" && test ! -L "$private/package-payload"
-            trap 'rm -rf "$private/package-payload"' EXIT
           fi
           if ! bash GlexGramQA/seal-simulator-app.sh "$app" "$GLEXGRAM_ARTIFACT_OUTPUT" "$GLEXGRAM_ARTIFACT_RECIPIENT" >"$private/package-preflight.log" 2>&1; then
             "$GLEXGRAM_OPENSSL" cms -encrypt -binary -aes-256-gcm -in "$private/package-preflight.log" -outform DER -out "$private/package-error.cms" -recip "$GLEXGRAM_ARTIFACT_RECIPIENT" -keyopt rsa_padding_mode:oaep -keyopt rsa_oaep_md:sha256
@@ -226,41 +208,27 @@ jobs:
             exit 1
           fi
           echo 'Simulator package preflight passed and encrypted package sealed.'
-      - name: Execute native startup, local models and authenticated navigation XCTest
+      - name: Verify sealed package and reserve native evidence budget
         if: always() && !cancelled() && steps.native_build.outcome == 'success'
-        shell: bash
-        env:
-          GLEXGRAM_QA_TEST_FIXTURE_AUTHORIZED: ${{ vars.GLEXGRAM_QA_TEST_FIXTURE_AUTHORIZED }}
-          GLEXGRAM_QA_TEST_PHONE: ${{ secrets.GLEXGRAM_QA_TEST_PHONE }}
-          GLEXGRAM_QA_TEST_PROFILE: ${{ secrets.GLEXGRAM_QA_TEST_PROFILE }}
-        run: |
-          set -euo pipefail
-          cd "$RUNNER_TEMP/glexgram-private/native"
-          bash GlexGramQA/run-ios-builder-xctest.sh
-      - name: Verify only sealed outputs and budget before publishing
-        if: always()
-        id: artifact
+        id: package_artifact
         shell: bash
         run: |
           set -euo pipefail
           umask 077
           out="$RUNNER_TEMP/glexgram-sealed"
           if [[ ! -d "$out" ]]; then exit 0; fi
-          python3 - "$out" "$RUNNER_TEMP/glexgram-upload" "$GLEXGRAM_MAX_ARTIFACT_BYTES" "$GITHUB_OUTPUT" <<'PY'
+          python3 - "$out" "$RUNNER_TEMP/glexgram-package-upload" "$GLEXGRAM_MAX_ARTIFACT_BYTES" "$GITHUB_OUTPUT" <<'PY'
           import hashlib, os, pathlib, sys
           root=pathlib.Path(sys.argv[1]); stage=pathlib.Path(sys.argv[2])
           limit=int(sys.argv[3]); output=pathlib.Path(sys.argv[4])
           assert 65536 < limit <= 400000000, "Invalid zero-cost upload cap"
           assert root.is_dir() and not root.is_symlink() and not stage.exists() and not stage.is_symlink()
           # Reserve space for the upload service's ZIP headers and the checksums.
-          budget=limit-65536
+          budget=limit-32000000-65536
+          assert budget>0, "Package cap must reserve evidence space"
           priority=(
-              "native-xctest-evidence.zip.cms",
-              "simulator-launch.png.cms",
               "simulator-package-report.json.cms",
               "simulator-package-error.log.cms",
-              "simulator-startup-error.log.cms",
-              "simulator-build-error.log.cms",
               "GlexGram-simulator.app.zip.cms",
           )
           checksum_name="simulator-artifact-SHA256SUMS"
@@ -309,6 +277,133 @@ jobs:
           assert sum(p.stat().st_size for p in stage.iterdir())<=budget
           with output.open("a") as f:
               f.write("ready=true\n")
+              f.write("reserved_bytes="+str(sum(p.stat().st_size for p in stage.iterdir())+65536)+"\n")
+              f.write("partial="+("true" if skipped else "false")+"\n")
+          if skipped:
+              print("Upload cap or package-report gate excluded: "+", ".join(skipped)+". Partial encrypted evidence retained.")
+              raise SystemExit(3)
+          print("Sealed package fits its reserved upload cap.")
+          PY
+      - name: Preserve encrypted simulator package immediately
+        if: always() && steps.package_artifact.outputs.ready == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: GlexGram-13.5-ARM64-simulator-package-encrypted
+          path: ${{ runner.temp }}/glexgram-package-upload/
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error
+      - name: Launch simulator and capture its primary display independently
+        if: always() && !cancelled() && steps.native_build.outcome == 'success'
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          private="$RUNNER_TEMP/glexgram-private"
+          cd "$private/native"
+          if ! GLEXGRAM_SIMULATOR_MODE=smoke GLEXGRAM_SIMULATOR_PAYLOAD_DIR="$private/package-payload" GLEXGRAM_EXPORT_APPETIZE=0 bash GlexGramQA/simulator-on-macos.sh >"$private/startup-smoke.log" 2>&1; then
+            if [[ ! -s "$GLEXGRAM_ARTIFACT_OUTPUT/simulator-startup-error.log.cms" ]]; then
+              "$GLEXGRAM_OPENSSL" cms -encrypt -binary -aes-256-gcm -in "$private/startup-smoke.log" -outform DER -out "$private/startup-error.cms" -recip "$GLEXGRAM_ARTIFACT_RECIPIENT" -keyopt rsa_padding_mode:oaep -keyopt rsa_oaep_md:sha256
+              mv "$private/startup-error.cms" "$GLEXGRAM_ARTIFACT_OUTPUT/simulator-startup-error.log.cms"
+            fi
+            echo 'Startup smoke failed; encrypted diagnostics retained. Package and XCTest remain independent.' >&2
+            exit 1
+          fi
+          echo 'Simulator launch and primary-display screenshot confirmed; encrypted frame retained.'
+      - name: Execute native startup, local models and authenticated navigation XCTest
+        if: always() && !cancelled() && steps.native_build.outcome == 'success'
+        shell: bash
+        env:
+          GLEXGRAM_QA_TEST_FIXTURE_AUTHORIZED: ${{ vars.GLEXGRAM_QA_TEST_FIXTURE_AUTHORIZED }}
+          GLEXGRAM_QA_TEST_PHONE: ${{ secrets.GLEXGRAM_QA_TEST_PHONE }}
+          GLEXGRAM_QA_TEST_PROFILE: ${{ secrets.GLEXGRAM_QA_TEST_PROFILE }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/glexgram-private/native"
+          bash GlexGramQA/run-ios-builder-xctest.sh
+      - name: Verify only sealed outputs and budget before publishing
+        if: always()
+        id: artifact
+        env:
+          GLEXGRAM_PACKAGE_RESERVED_BYTES: ${{ steps.package_artifact.outputs.reserved_bytes }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          out="$RUNNER_TEMP/glexgram-sealed"
+          if [[ ! -d "$out" ]]; then exit 0; fi
+          python3 - "$out" "$RUNNER_TEMP/glexgram-upload" "$GLEXGRAM_MAX_ARTIFACT_BYTES" "$GITHUB_OUTPUT" <<'PY'
+          import hashlib, os, pathlib, sys
+          root=pathlib.Path(sys.argv[1]); stage=pathlib.Path(sys.argv[2])
+          limit=int(sys.argv[3]); output=pathlib.Path(sys.argv[4])
+          assert 65536 < limit <= 400000000, "Invalid zero-cost upload cap"
+          assert root.is_dir() and not root.is_symlink() and not stage.exists() and not stage.is_symlink()
+          # Reserve space for the upload service's ZIP headers and the checksums.
+          reserved=int(os.environ.get("GLEXGRAM_PACKAGE_RESERVED_BYTES") or "0")
+          assert 0<=reserved<limit
+          budget=limit-reserved-65536
+          priority=(
+              "native-xctest-evidence.zip.cms",
+              "simulator-launch.png.cms",
+              "simulator-package-report.json.cms",
+              "simulator-package-error.log.cms",
+              "simulator-startup-error.log.cms",
+              "simulator-build-error.log.cms",
+              "GlexGram-simulator.app.zip.cms",
+          )
+          checksum_name="simulator-artifact-SHA256SUMS"
+          allowed=set(priority)|{checksum_name}
+          files={p.name:p for p in root.iterdir()}
+          if not files: raise SystemExit(0)
+          assert all(p.is_file() and not p.is_symlink() and name in allowed for name,p in files.items()), "Unsafe artifact output"
+          sealed={name:p for name,p in files.items() if name in priority}
+          assert sealed, "No encrypted artifacts"
+          # This verifies only the container header, exact DER length and the expected
+          # authenticated-enveloped-data OID. It is not a decryption or runtime result.
+          # The files are generated by the already pinned AES-256-GCM sealing commands.
+          auth_oid=bytes.fromhex("060b2a864886f70d0109100117")
+          def valid_cms_header(p):
+              size=p.stat().st_size
+              with p.open("rb") as f: header=f.read(32)
+              if len(header)<15 or header[0]!=0x30: return False
+              if header[1]<128: n=header[1]; off=2
+              else:
+                  count=header[1]&127
+                  if not 1<=count<=8 or len(header)<2+count: return False
+                  n=int.from_bytes(header[2:2+count],"big"); off=2+count
+                  if n<128 or header[2]==0:return False
+              return off+n==size and header[off:off+len(auth_oid)]==auth_oid
+          assert all(valid_cms_header(p) for p in sealed.values()), "Artifact is not a complete authenticated encrypted CMS container"
+          if reserved:
+              early=root.parent/"glexgram-package-upload"
+              assert early.is_dir() and not early.is_symlink()
+              # The reserved bytes are counted even if the upload action failed.
+              for name in list(sealed):
+                  if (early/name).is_file(): del sealed[name]
+              if not sealed: raise SystemExit(0)
+          stage.mkdir(mode=0o700)
+          selected=[]; skipped=[]; used=0
+          for name in priority:
+              if name not in sealed: continue
+              p=sealed[name]
+              extra=p.stat().st_size+64+2+len(name)+1
+              # Never publish an app without its successful package preflight report.
+              if (name=="GlexGram-simulator.app.zip.cms" and "simulator-package-report.json.cms" not in selected and not (reserved and (root.parent/"glexgram-package-upload"/"simulator-package-report.json.cms").is_file())) or used+extra>budget:
+                  skipped.append(name);continue
+              os.link(p,stage/name)  # same private runner filesystem; no duplicated package bytes
+              selected.append(name);used+=extra
+          if not selected:
+              print("No sealed evidence fits the approved upload cap.")
+              raise SystemExit(3)
+          with (stage/checksum_name).open("x") as f:
+              for name in selected:
+                  h=hashlib.sha256()
+                  with (stage/name).open("rb") as stream:
+                      for chunk in iter(lambda:stream.read(1024*1024),b""):h.update(chunk)
+                  f.write(h.hexdigest()+"  "+name+"\n")
+          assert sum(p.stat().st_size for p in stage.iterdir())<=budget
+          with output.open("a") as f:
+              f.write("ready=true\n")
               f.write("partial="+("true" if skipped else "false")+"\n")
           if skipped:
               print("Upload cap or package-report gate excluded: "+", ".join(skipped)+". Partial encrypted evidence retained.")
@@ -330,4 +425,4 @@ jobs:
         run: |
           set -euo pipefail
           if [[ -n "${GLEXGRAM_SIMULATOR_UDID:-}" ]]; then xcrun simctl shutdown "$GLEXGRAM_SIMULATOR_UDID" >/dev/null 2>&1 || true; fi
-          rm -rf "$RUNNER_TEMP/glexgram-private" "$RUNNER_TEMP/glexgram-sealed" "$RUNNER_TEMP/glexgram-upload"
+          rm -rf "$RUNNER_TEMP/glexgram-private" "$RUNNER_TEMP/glexgram-sealed" "$RUNNER_TEMP/glexgram-upload" "$RUNNER_TEMP/glexgram-package-upload"
