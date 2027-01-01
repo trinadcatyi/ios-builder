@@ -22,8 +22,8 @@ jobs:
       GLEXGRAM_RUN_LOCAL_OUTPUT_CACHE_ONLY: '1'
       GLEXGRAM_ARTIFACT_RECIPIENT_FINGERPRINT: CF:43:4A:90:24:1E:68:F5:3A:A5:CB:DD:65:73:9A:52:E7:29:73:5F:FE:90:B9:8B:E9:B0:26:96:0D:EA:2F:A4
       GLEXGRAM_MAX_ARTIFACT_BYTES: ${{ vars.GLEXGRAM_MAX_ARTIFACT_BYTES }}
-      GLEXGRAM_SOURCE_VAULT_REF: a4b21dc1e609fd2f2e16f90fddb6d4a0461acaec
-      GLEXGRAM_CANDIDATE_SHA256: 095b30a2c3786e69369119623f3bbce9208e9a7eaaf426ecb5746227d3a6239c
+      GLEXGRAM_SOURCE_VAULT_REF: a67df50e87c0d0586e861e32b5ad327d8148abd9
+      GLEXGRAM_CANDIDATE_SHA256: 08e89cf309d66efeb22a1d22ef80c5e19e2481d9a9411daadab973ae09bb9ed5
     steps:
       - name: Checkout reviewed public build harness
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
@@ -118,7 +118,7 @@ jobs:
             git init -q "$private/vault" && git -C "$private/vault" remote add origin git@github.com:trinadcatyi/glexgram-ci.git
             git -C "$private/vault" fetch --depth 1 --no-tags origin "$GLEXGRAM_SOURCE_VAULT_REF"
             [[ "$(git -C "$private/vault" rev-parse FETCH_HEAD)" == "$GLEXGRAM_SOURCE_VAULT_REF" ]]
-            git -C "$private/vault" show "$GLEXGRAM_SOURCE_VAULT_REF:GlexGram-13.5-1ab2dd55-encrypted-native-feature-candidate.zip" > "$private/candidate.zip"
+            git -C "$private/vault" show "$GLEXGRAM_SOURCE_VAULT_REF:GlexGram-13.5-0f607c42-encrypted-native-feature-candidate.zip" > "$private/candidate.zip"
           ) >"$private/download.log" 2>&1 || { echo 'Private candidate retrieval failed.'; exit 1; }
           rm -rf "$private/vault" "$private/vault-known-hosts"
           actual="$(shasum -a 256 "$private/candidate.zip" | awk '{print $1}')"
@@ -162,6 +162,7 @@ jobs:
           [[ "$(git write-tree)" == "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["tree"])' "$private/manifest.json")" ]]
           rm -f "$private/feature.patch"
           python3 GlexGramQA/test-webrtc-header-labels.py >"$private/webrtc-preflight.log" 2>&1 || { echo 'WebRTC header regression preflight failed.'; exit 1; }
+          python3 GlexGramQA/test-capture-primary-simulator-frame.py >"$private/display-preflight.log" 2>&1 || { echo 'Display regression preflight failed.'; exit 1; }
           git submodule update --init --recursive --jobs 3 >>"$private/source.log" 2>&1
           echo 'Pinned encrypted GlexGram 13.5 source authenticated.'
       - name: Build ARM64 simulator with all upstream extensions
@@ -185,7 +186,24 @@ jobs:
           PY
           xcrun simctl boot "$GLEXGRAM_SIMULATOR_UDID" >/dev/null 2>&1 || true
           xcrun simctl bootstatus "$GLEXGRAM_SIMULATOR_UDID" -b >/dev/null
-          GLEXGRAM_SIMULATOR_PAYLOAD_DIR="$private/package-payload" GLEXGRAM_EXPORT_APPETIZE=0 bash GlexGramQA/simulator-on-macos.sh
+          GLEXGRAM_SIMULATOR_MODE=build GLEXGRAM_SIMULATOR_PAYLOAD_DIR="$private/package-payload" GLEXGRAM_EXPORT_APPETIZE=0 bash GlexGramQA/simulator-on-macos.sh
+      - name: Launch simulator and capture its primary display independently
+        if: always() && !cancelled() && steps.native_build.outcome == 'success'
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          private="$RUNNER_TEMP/glexgram-private"
+          cd "$private/native"
+          if ! GLEXGRAM_SIMULATOR_MODE=smoke GLEXGRAM_SIMULATOR_PAYLOAD_DIR="$private/package-payload" GLEXGRAM_EXPORT_APPETIZE=0 bash GlexGramQA/simulator-on-macos.sh >"$private/startup-smoke.log" 2>&1; then
+            if [[ ! -s "$GLEXGRAM_ARTIFACT_OUTPUT/simulator-startup-error.log.cms" ]]; then
+              "$GLEXGRAM_OPENSSL" cms -encrypt -binary -aes-256-gcm -in "$private/startup-smoke.log" -outform DER -out "$private/startup-error.cms" -recip "$GLEXGRAM_ARTIFACT_RECIPIENT" -keyopt rsa_padding_mode:oaep -keyopt rsa_oaep_md:sha256
+              mv "$private/startup-error.cms" "$GLEXGRAM_ARTIFACT_OUTPUT/simulator-startup-error.log.cms"
+            fi
+            echo 'Startup smoke failed; encrypted diagnostics retained. Package and XCTest remain independent.' >&2
+            exit 1
+          fi
+          echo 'Simulator launch and primary-display screenshot confirmed; encrypted frame retained.'
       - name: Preflight and seal the ARM64 simulator package independently
         if: always() && !cancelled() && steps.native_build.outcome == 'success'
         shell: bash
@@ -241,6 +259,7 @@ jobs:
               "simulator-launch.png.cms",
               "simulator-package-report.json.cms",
               "simulator-package-error.log.cms",
+              "simulator-startup-error.log.cms",
               "simulator-build-error.log.cms",
               "GlexGram-simulator.app.zip.cms",
           )
