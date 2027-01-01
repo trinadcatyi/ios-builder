@@ -17,10 +17,13 @@ jobs:
     env:
       DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer
       GLEXGRAM_APPETIZE_TARGET_OS: '27.2'
+      # The confirmed ENOSPC was after compile. Do not duplicate outputs in an
+      # ephemeral disk cache that is neither restored nor exported by this job.
+      GLEXGRAM_RUN_LOCAL_OUTPUT_CACHE_ONLY: '1'
       GLEXGRAM_ARTIFACT_RECIPIENT_FINGERPRINT: CF:43:4A:90:24:1E:68:F5:3A:A5:CB:DD:65:73:9A:52:E7:29:73:5F:FE:90:B9:8B:E9:B0:26:96:0D:EA:2F:A4
       GLEXGRAM_MAX_ARTIFACT_BYTES: ${{ vars.GLEXGRAM_MAX_ARTIFACT_BYTES }}
-      GLEXGRAM_SOURCE_VAULT_REF: 7accf390f8fa5ed33e280e942c3d22f8ac3b8222
-      GLEXGRAM_CANDIDATE_SHA256: 004cc7395eb2d0dc424e8b426e1524551025859dbbed7d54588d403735f0489e
+      GLEXGRAM_SOURCE_VAULT_REF: a4b21dc1e609fd2f2e16f90fddb6d4a0461acaec
+      GLEXGRAM_CANDIDATE_SHA256: 095b30a2c3786e69369119623f3bbce9208e9a7eaaf426ecb5746227d3a6239c
     steps:
       - name: Checkout reviewed public build harness
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
@@ -115,7 +118,7 @@ jobs:
             git init -q "$private/vault" && git -C "$private/vault" remote add origin git@github.com:trinadcatyi/glexgram-ci.git
             git -C "$private/vault" fetch --depth 1 --no-tags origin "$GLEXGRAM_SOURCE_VAULT_REF"
             [[ "$(git -C "$private/vault" rev-parse FETCH_HEAD)" == "$GLEXGRAM_SOURCE_VAULT_REF" ]]
-            git -C "$private/vault" show "$GLEXGRAM_SOURCE_VAULT_REF:GlexGram-13.5-b3b9eb3e-encrypted-native-feature-candidate.zip" > "$private/candidate.zip"
+            git -C "$private/vault" show "$GLEXGRAM_SOURCE_VAULT_REF:GlexGram-13.5-1ab2dd55-encrypted-native-feature-candidate.zip" > "$private/candidate.zip"
           ) >"$private/download.log" 2>&1 || { echo 'Private candidate retrieval failed.'; exit 1; }
           rm -rf "$private/vault" "$private/vault-known-hosts"
           actual="$(shasum -a 256 "$private/candidate.zip" | awk '{print $1}')"
@@ -172,7 +175,7 @@ jobs:
           export CCACHE_DIR="$private/ccache"
           mkdir -p "$CCACHE_DIR"
           printf '\nbuild --jobs=2\nbuild --//Telegram:disableProvisioningProfiles\nbuild --//Telegram:disableExtensions=false\n' >> .bazelrc
-          printf 'build --action_env=PATH=/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin\nbuild --action_env=CCACHE_DIR=%s\nbuild --repository_cache=%s\n' "$CCACHE_DIR" "$private/repository-cache" >> .bazelrc
+          printf 'build --action_env=PATH=/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin\nbuild --action_env=CCACHE_DIR=%s\nbuild --action_env=CCACHE_DISABLE=1\nbuild --repository_cache=%s\n' "$CCACHE_DIR" "$private/repository-cache" >> .bazelrc
           python3 - <<'PY'
           from pathlib import Path
           p=Path("third-party/td/build-td-bazel.sh")
@@ -182,7 +185,7 @@ jobs:
           PY
           xcrun simctl boot "$GLEXGRAM_SIMULATOR_UDID" >/dev/null 2>&1 || true
           xcrun simctl bootstatus "$GLEXGRAM_SIMULATOR_UDID" -b >/dev/null
-          GLEXGRAM_EXPORT_APPETIZE=0 bash GlexGramQA/simulator-on-macos.sh
+          GLEXGRAM_SIMULATOR_PAYLOAD_DIR="$private/package-payload" GLEXGRAM_EXPORT_APPETIZE=0 bash GlexGramQA/simulator-on-macos.sh
       - name: Preflight and seal the ARM64 simulator package independently
         if: always() && !cancelled() && steps.native_build.outcome == 'success'
         shell: bash
@@ -193,10 +196,10 @@ jobs:
           cd "$private/native"
           app="bazel-bin/Telegram/Telegram.app"
           if [[ ! -d "$app" ]]; then
-            test -f bazel-bin/Telegram/Telegram.ipa
-            mkdir -m 700 "$private/package-payload"
-            unzip -q bazel-bin/Telegram/Telegram.ipa -d "$private/package-payload"
+            # Reuse the exact app already extracted for the native smoke test.
             app="$private/package-payload/Payload/Telegram.app"
+            test -d "$app" && test ! -L "$private/package-payload"
+            trap 'rm -rf "$private/package-payload"' EXIT
           fi
           if ! bash GlexGramQA/seal-simulator-app.sh "$app" "$GLEXGRAM_ARTIFACT_OUTPUT" "$GLEXGRAM_ARTIFACT_RECIPIENT" >"$private/package-preflight.log" 2>&1; then
             "$GLEXGRAM_OPENSSL" cms -encrypt -binary -aes-256-gcm -in "$private/package-preflight.log" -outform DER -out "$private/package-error.cms" -recip "$GLEXGRAM_ARTIFACT_RECIPIENT" -keyopt rsa_padding_mode:oaep -keyopt rsa_oaep_md:sha256
