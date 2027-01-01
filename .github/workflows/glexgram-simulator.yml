@@ -186,7 +186,17 @@ jobs:
           PY
           xcrun simctl boot "$GLEXGRAM_SIMULATOR_UDID" >/dev/null 2>&1 || true
           xcrun simctl bootstatus "$GLEXGRAM_SIMULATOR_UDID" -b >/dev/null
+          # Numeric-only heartbeat; the private build log remains on the runner.
+          python3 "$GITHUB_WORKSPACE/scripts/glexgram-build-heartbeat.py" --runner-temp "$RUNNER_TEMP" &
+          heartbeat_pid=$!
+          stop_heartbeat() {
+            kill "$heartbeat_pid" 2>/dev/null || true
+            wait "$heartbeat_pid" 2>/dev/null || true
+          }
+          trap stop_heartbeat EXIT
           GLEXGRAM_SIMULATOR_MODE=build GLEXGRAM_SIMULATOR_PAYLOAD_DIR="$private/package-payload" GLEXGRAM_EXPORT_APPETIZE=0 bash GlexGramQA/simulator-on-macos.sh
+          stop_heartbeat
+          trap - EXIT
       - name: Preflight and seal the ARM64 simulator package independently
         if: always() && !cancelled() && steps.native_build.outcome == 'success'
         shell: bash
