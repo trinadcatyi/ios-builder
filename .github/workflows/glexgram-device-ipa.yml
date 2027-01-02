@@ -137,9 +137,10 @@ jobs:
           assert manifest["application_version"]=="13.5"
           assert manifest["upstream"]=="4334a025cfdfcbf10ed5d98d5f07914797e7c19f"
           assert re.fullmatch(r"[a-f0-9]{40}",manifest["tree"])
+          assert re.fullmatch(r"[a-f0-9]{64}",manifest["plaintext_sha256"])
           assert hashlib.sha256((root/"GlexGram-source.patch.gcm").read_bytes()).hexdigest()==manifest["ciphertext_sha256"]
           PY
-          xcrun swift "$private/scripts/decrypt-source.swift" "$private/GlexGram-source.patch.gcm" "$private/feature.patch" >"$private/decrypt.log" 2>&1 || { echo 'Authenticated source staging failed.'; exit 1; }
+          xcrun swift "$GITHUB_WORKSPACE/scripts/glexgram-decrypt-source.swift" "$private/GlexGram-source.patch.gcm" "$private/feature.patch" "$private/manifest.json" >"$private/decrypt.log" 2>&1 || { echo 'Authenticated source staging failed.'; exit 1; }
           unset GLEXGRAM_SOURCE_KEY_B64
           python3 - "$GLEXGRAM_BUILD_CONFIGURATION" <<'PY'
           import json,os,re,sys,pathlib
