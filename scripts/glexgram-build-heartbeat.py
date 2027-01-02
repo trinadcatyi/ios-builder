@@ -55,8 +55,9 @@ def mac_metrics():
     return cpu, used, total
 
 class LogObserver:
-    def __init__(self, root, started):
+    def __init__(self, root, started, kind="simulator"):
         self.root = Path(root)
+        self.log_glob = {"simulator":"glexgram-simulator.*", "device":"glexgram-device-build.*"}[kind]
         self.started = started
         self.identity = None
         self.last = None
@@ -66,7 +67,7 @@ class LogObserver:
     def sample(self, now):
         try:
             candidates = []
-            for directory in self.root.glob("glexgram-simulator.*"):
+            for directory in self.root.glob(self.log_glob):
                 st = directory.lstat()
                 if not stat.S_ISDIR(st.st_mode) or st.st_mtime < self.started - 2:
                     continue
@@ -119,8 +120,9 @@ def snapshot(observer, now):
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--runner-temp", required=True)
+    p.add_argument("--kind", choices=("simulator","device"), default="simulator")
     args = p.parse_args()
-    observer = LogObserver(args.runner_temp, time.time())
+    observer = LogObserver(args.runner_temp, time.time(), args.kind)
     next_tick = time.monotonic()
     while True:
         try:
