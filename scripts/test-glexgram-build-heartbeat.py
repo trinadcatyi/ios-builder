@@ -67,6 +67,16 @@ class ObserverTests(unittest.TestCase):
     def test_bounded_tail(self):
         self.path.write_bytes(b"x"*(h.LIMIT+128)+b"\n[9 / 10] secret\n")
         self.assertEqual(self.obs.sample(time.time())[:2],(9,10))
+    def test_device_scope_isolated_from_simulator(self):
+        self.path.write_bytes(b"[5 / 10] simulator hidden\n")
+        folder=self.root/"glexgram-device-build.test";folder.mkdir()
+        (folder/"build.log").write_bytes(b"[4 / 8] device hidden\n")
+        obs=h.LogObserver(self.root,time.time(),"device")
+        self.assertEqual(obs.sample(time.time())[:2],(4,8))
+        self.assertEqual(self.obs.sample(time.time())[:2],(5,10))
+    def test_invalid_kind_rejected(self):
+        with self.assertRaises(KeyError):
+            h.LogObserver(self.root,time.time(),"private")
     def test_telemetry_no_private_text(self):
         self.path.write_bytes(b"token=NEVER_PRINT\n[2 / 8] /confidential/source.swift\n")
         with patch.object(h,"mac_metrics",return_value=(25.0,123,4096)):
