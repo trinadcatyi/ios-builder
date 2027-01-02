@@ -331,6 +331,7 @@ jobs:
         run: |
           set -euo pipefail
           cd "$RUNNER_TEMP/glexgram-private/native"
+          python3 "$GITHUB_WORKSPACE/scripts/adapt-ui-test-script.py" GlexGramQA/run-ios-builder-xctest.sh
           bash GlexGramQA/run-ios-builder-xctest.sh
       - name: Verify only sealed outputs and budget before publishing
         if: always()
