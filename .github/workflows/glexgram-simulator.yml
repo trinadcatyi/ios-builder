@@ -22,8 +22,8 @@ jobs:
       GLEXGRAM_RUN_LOCAL_OUTPUT_CACHE_ONLY: '1'
       GLEXGRAM_ARTIFACT_RECIPIENT_FINGERPRINT: CF:43:4A:90:24:1E:68:F5:3A:A5:CB:DD:65:73:9A:52:E7:29:73:5F:FE:90:B9:8B:E9:B0:26:96:0D:EA:2F:A4
       GLEXGRAM_MAX_ARTIFACT_BYTES: ${{ vars.GLEXGRAM_MAX_ARTIFACT_BYTES }}
-      GLEXGRAM_SOURCE_VAULT_REF: a67df50e87c0d0586e861e32b5ad327d8148abd9
-      GLEXGRAM_CANDIDATE_SHA256: 08e89cf309d66efeb22a1d22ef80c5e19e2481d9a9411daadab973ae09bb9ed5
+      GLEXGRAM_SOURCE_VAULT_REF: a05aab6efc2836ec670f60e9042370a2ee2a55b7
+      GLEXGRAM_CANDIDATE_SHA256: 801e605aee076c44c211f4030508e3b6ba44895d8826e2f9217515043a18d734
     steps:
       - name: Checkout reviewed public build harness
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
@@ -56,7 +56,7 @@ jobs:
           } >> "$GITHUB_ENV"
           xcodebuild -version
           df -Pk "$RUNNER_TEMP" | awk 'NR==2 {print "Runner available KiB: " $4}'
-          xcrun simctl list devices available -j | python3 -c 'import json,sys; d=json.load(sys.stdin)["devices"]; a=[x for k,v in d.items() if k.endswith(".iOS-27-1") for x in v if x.get("isAvailable") and x.get("name","").startswith("iPhone")]; assert a, "No available Xcode 27.1 iPhone simulator"; print("GLEXGRAM_SIMULATOR_UDID="+a[0]["udid"])' >> "$GITHUB_ENV"
+          xcrun simctl list devices available -j | python3 -c 'import json,sys; d=json.load(sys.stdin)["devices"]; a=[x for k,v in d.items() if k.endswith(".iOS-27-1") for x in v if x.get("isAvailable") and x.get("name","").startswith("iPhone")]; assert a, "No available Xcode 27.1 iPhone simulator"; a.sort(key=lambda x:("Duo" in x["name"], "Pro" not in x["name"], x["name"])); print("GLEXGRAM_SIMULATOR_UDID="+a[0]["udid"])' >> "$GITHUB_ENV"
           if ! xcrun metal --version >/dev/null 2>&1; then
             xcodebuild -downloadComponent MetalToolchain >/dev/null 2>&1
           fi
@@ -118,7 +118,7 @@ jobs:
             git init -q "$private/vault" && git -C "$private/vault" remote add origin git@github.com:trinadcatyi/glexgram-ci.git
             git -C "$private/vault" fetch --depth 1 --no-tags origin "$GLEXGRAM_SOURCE_VAULT_REF"
             [[ "$(git -C "$private/vault" rev-parse FETCH_HEAD)" == "$GLEXGRAM_SOURCE_VAULT_REF" ]]
-            git -C "$private/vault" show "$GLEXGRAM_SOURCE_VAULT_REF:GlexGram-13.5-0f607c42-encrypted-native-feature-candidate.zip" > "$private/candidate.zip"
+            git -C "$private/vault" show "$GLEXGRAM_SOURCE_VAULT_REF:GlexGram-13.5-87dfafe3-encrypted-native-feature-candidate.zip" > "$private/candidate.zip"
           ) >"$private/download.log" 2>&1 || { echo 'Private candidate retrieval failed.'; exit 1; }
           rm -rf "$private/vault" "$private/vault-known-hosts"
           actual="$(shasum -a 256 "$private/candidate.zip" | awk '{print $1}')"
@@ -184,8 +184,7 @@ jobs:
           assert s.count(old)==2
           p.write_text(s.replace(old,"-j2"))
           PY
-          xcrun simctl boot "$GLEXGRAM_SIMULATOR_UDID" >/dev/null 2>&1 || true
-          xcrun simctl bootstatus "$GLEXGRAM_SIMULATOR_UDID" -b >/dev/null
+          # Keep the simulator shut down during compilation to conserve RAM.
           # Numeric-only heartbeat; the private build log remains on the runner.
           python3 "$GITHUB_WORKSPACE/scripts/glexgram-build-heartbeat.py" --runner-temp "$RUNNER_TEMP" &
           heartbeat_pid=$!
@@ -311,6 +310,7 @@ jobs:
           umask 077
           private="$RUNNER_TEMP/glexgram-private"
           cd "$private/native"
+          xcrun simctl boot "$GLEXGRAM_SIMULATOR_UDID" >/dev/null 2>&1 || true
           if ! GLEXGRAM_SIMULATOR_MODE=smoke GLEXGRAM_SIMULATOR_PAYLOAD_DIR="$private/package-payload" GLEXGRAM_EXPORT_APPETIZE=0 bash GlexGramQA/simulator-on-macos.sh >"$private/startup-smoke.log" 2>&1; then
             if [[ ! -s "$GLEXGRAM_ARTIFACT_OUTPUT/simulator-startup-error.log.cms" ]]; then
               "$GLEXGRAM_OPENSSL" cms -encrypt -binary -aes-256-gcm -in "$private/startup-smoke.log" -outform DER -out "$private/startup-error.cms" -recip "$GLEXGRAM_ARTIFACT_RECIPIENT" -keyopt rsa_padding_mode:oaep -keyopt rsa_oaep_md:sha256
