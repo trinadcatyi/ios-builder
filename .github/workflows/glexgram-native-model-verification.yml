@@ -1,0 +1,304 @@
+name: GlexGram 13.5 — native model verification only
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: glexgram-135-arm64-simulator
+  cancel-in-progress: false
+jobs:
+  native:
+    # Do not allocate a runner until the repository owner has verified that this
+    # workload and artifact storage qualify for the authorized zero-cost usage.
+    if: github.repository == 'trinadcatyi/ios-builder' && github.actor == github.repository_owner && github.triggering_actor == github.repository_owner && github.ref == 'refs/heads/main' && vars.GLEXGRAM_ZERO_COST_CONFIRMED == 'YES'
+    runs-on: xcode-27
+    timeout-minutes: 90
+    environment: glexgram-build
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.1.app/Contents/Developer
+      GLEXGRAM_APPETIZE_TARGET_OS: '27.2'
+      # The confirmed ENOSPC was after compile. Do not duplicate outputs in an
+      # ephemeral disk cache that is neither restored nor exported by this job.
+      GLEXGRAM_RUN_LOCAL_OUTPUT_CACHE_ONLY: '1'
+      GLEXGRAM_ARTIFACT_RECIPIENT_FINGERPRINT: CF:43:4A:90:24:1E:68:F5:3A:A5:CB:DD:65:73:9A:52:E7:29:73:5F:FE:90:B9:8B:E9:B0:26:96:0D:EA:2F:A4
+      GLEXGRAM_MAX_ARTIFACT_BYTES: ${{ vars.GLEXGRAM_MAX_ARTIFACT_BYTES }}
+      GLEXGRAM_SOURCE_VAULT_REF: a05aab6efc2836ec670f60e9042370a2ee2a55b7
+      GLEXGRAM_CANDIDATE_SHA256: 801e605aee076c44c211f4030508e3b6ba44895d8826e2f9217515043a18d734
+    steps:
+      - name: Checkout reviewed public build harness
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify native toolchain, storage cap and public encryption recipient
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          [[ "$(uname -m)" == arm64 ]]
+          [[ "$(xcodebuild -version | awk 'NR==1{print $2}')" == 27.1 ]]
+          [[ "$(xcodebuild -version | awk 'NR==2{print $3}')" == 27A9275 ]]
+          [[ "$(xcrun --sdk iphonesimulator --show-sdk-version)" == 27.1 ]]
+          [[ "$GLEXGRAM_MAX_ARTIFACT_BYTES" =~ ^[1-9][0-9]{0,8}$ && "$GLEXGRAM_MAX_ARTIFACT_BYTES" -le 400000000 ]]
+          [[ "$GLEXGRAM_CANDIDATE_SHA256" =~ ^[0-9a-f]{64}$ ]]
+          [[ "$GLEXGRAM_SOURCE_VAULT_REF" =~ ^[0-9a-f]{40}$ ]]
+          openssl="$(brew --prefix openssl@3)/bin/openssl"
+          cert="$GITHUB_WORKSPACE/security/recipient.pem"
+          actual="$("$openssl" x509 -in "$cert" -noout -fingerprint -sha256 | cut -d= -f2)"
+          [[ "$actual" == "$GLEXGRAM_ARTIFACT_RECIPIENT_FINGERPRINT" ]]
+          "$openssl" x509 -in "$cert" -checkend 0 -noout
+          mkdir -m 700 "$RUNNER_TEMP/glexgram-private" "$RUNNER_TEMP/glexgram-sealed"
+          {
+            echo "GLEXGRAM_OPENSSL=$openssl"
+            echo "GLEXGRAM_ARTIFACT_RECIPIENT=$cert"
+            echo "GLEXGRAM_ARTIFACT_OUTPUT=$RUNNER_TEMP/glexgram-sealed"
+            echo "GLEXGRAM_BUILD_CONFIGURATION=$RUNNER_TEMP/glexgram-private/config.json"
+            echo "GLEXGRAM_BAZEL_CACHE=$RUNNER_TEMP/glexgram-private/bazel-cache"
+          } >> "$GITHUB_ENV"
+          xcodebuild -version
+          df -Pk "$RUNNER_TEMP" | awk 'NR==2 {print "Runner available KiB: " $4}'
+          xcrun simctl list devices available -j | python3 -c 'import json,sys; d=json.load(sys.stdin)["devices"]; a=[x for k,v in d.items() if k.endswith(".iOS-27-1") for x in v if x.get("isAvailable") and x.get("name","").startswith("iPhone")]; assert a, "No available Xcode 27.1 iPhone simulator"; a.sort(key=lambda x:("Duo" in x["name"], "Pro" not in x["name"], x["name"])); print("GLEXGRAM_SIMULATOR_UDID="+a[0]["udid"])' >> "$GITHUB_ENV"
+          if ! xcrun metal --version >/dev/null 2>&1; then
+            xcodebuild -downloadComponent MetalToolchain >/dev/null 2>&1
+          fi
+          xcrun metal --version >/dev/null
+          if ! command -v ccache >/dev/null; then HOMEBREW_NO_AUTO_UPDATE=1 brew install ccache >/dev/null; fi
+          echo 'Pinned simulator toolchain ready.'
+      - name: Retrieve and authenticate the exact encrypted candidate
+        shell: bash
+        env:
+          VAULT_DEPLOY_KEY: ${{ secrets.GLEXGRAM_VAULT_DEPLOY_KEY }}
+          GLEXGRAM_SOURCE_KEY_B64: ${{ secrets.GLEXGRAM_SOURCE_KEY_B64 }}
+          API_ID: ${{ secrets.GLEXGRAM_API_ID }}
+          API_HASH: ${{ secrets.GLEXGRAM_API_HASH }}
+          TEAM_ID: ${{ secrets.GLEXGRAM_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          set +x
+          umask 077
+          private="$RUNNER_TEMP/glexgram-private"
+          [[ -n "$VAULT_DEPLOY_KEY" && -n "$GLEXGRAM_SOURCE_KEY_B64" ]]
+          # Dedicated repository-scoped read-only key; fixed host and commit.
+          # Wrapped temporary key, authenticated under the existing source key
+          # with a distinct protocol domain. Plaintext is created only here,
+          # after required deployment approval, and never emitted to logs.
+          cat > "$private/unseal-vault-key.swift" <<'SWIFT'
+          import Foundation
+          import CryptoKit
+          do {
+              let env = ProcessInfo.processInfo.environment
+              guard let key = Data(base64Encoded: env["GLEXGRAM_SOURCE_KEY_B64"] ?? ""),
+                    key.count == 32,
+                    let combined = Data(base64Encoded: env["VAULT_DEPLOY_KEY"] ?? ""),
+                    combined.count >= 28, CommandLine.arguments.count == 2 else {
+                  throw NSError(domain: "VaultKey", code: 1)
+              }
+              let aad = Data("GlexGram|ios-builder|glexgram-ci|temporary-read-only-deploy-key:v1".utf8)
+              let box = try AES.GCM.SealedBox(combined: combined)
+              let plain = try AES.GCM.open(box, using: SymmetricKey(data: key), authenticating: aad)
+              guard plain.starts(with: Data("-----BEGIN OPENSSH PRIVATE KEY-----".utf8)),
+                    plain.count < 4096 else {
+                  throw NSError(domain: "VaultKey", code: 2)
+              }
+              let output = URL(fileURLWithPath: CommandLine.arguments[1])
+              try plain.write(to: output, options: [.atomic])
+              try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: output.path)
+          } catch {
+              FileHandle.standardError.write(Data("Wrapped vault credential authentication failed.\n".utf8))
+              exit(1)
+          }
+          SWIFT
+          xcrun swift "$private/unseal-vault-key.swift" "$private/vault-deploy" >"$private/vault-unseal.log" 2>&1 || { echo 'Vault credential authentication failed.'; exit 1; }
+          rm -f "$private/unseal-vault-key.swift" "$private/vault-unseal.log"
+          unset VAULT_DEPLOY_KEY
+          printf '%s\n' 'github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl' > "$private/vault-known-hosts"
+          chmod 600 "$private/vault-deploy" "$private/vault-known-hosts"
+          (
+            trap 'rm -f "$private/vault-deploy"' EXIT
+            export GIT_SSH_COMMAND="ssh -i '$private/vault-deploy' -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile='$private/vault-known-hosts' -o BatchMode=yes"
+            git init -q "$private/vault" && git -C "$private/vault" remote add origin git@github.com:trinadcatyi/glexgram-ci.git
+            git -C "$private/vault" fetch --depth 1 --no-tags origin "$GLEXGRAM_SOURCE_VAULT_REF"
+            [[ "$(git -C "$private/vault" rev-parse FETCH_HEAD)" == "$GLEXGRAM_SOURCE_VAULT_REF" ]]
+            git -C "$private/vault" show "$GLEXGRAM_SOURCE_VAULT_REF:GlexGram-13.5-87dfafe3-encrypted-native-feature-candidate.zip" > "$private/candidate.zip"
+          ) >"$private/download.log" 2>&1 || { echo 'Private candidate retrieval failed.'; exit 1; }
+          rm -rf "$private/vault" "$private/vault-known-hosts"
+          actual="$(shasum -a 256 "$private/candidate.zip" | awk '{print $1}')"
+          [[ "$actual" == "$GLEXGRAM_CANDIDATE_SHA256" ]]
+          python3 - "$private" <<'PY'
+          import hashlib, json, pathlib, re, sys, zipfile
+          root=pathlib.Path(sys.argv[1])
+          names={"GlexGram-source.patch.gcm","scripts/decrypt-source.swift","manifest.json","SHA256SUMS"}
+          with zipfile.ZipFile(root/"candidate.zip") as z:
+              infos=z.infolist()
+              assert len(infos)==len(names) and set(x.filename for x in infos)==names
+              assert all(0<x.file_size<32*1024*1024 for x in infos)
+              for n in names:
+                  p=root/n
+                  p.parent.mkdir(parents=True,exist_ok=True)
+                  p.write_bytes(z.read(n))
+          manifest=json.loads((root/"manifest.json").read_text())
+          assert manifest["application_version"]=="13.5"
+          assert manifest["upstream"]=="4334a025cfdfcbf10ed5d98d5f07914797e7c19f"
+          assert re.fullmatch(r"[a-f0-9]{40}",manifest["tree"])
+          assert re.fullmatch(r"[a-f0-9]{64}",manifest["plaintext_sha256"])
+          assert hashlib.sha256((root/"GlexGram-source.patch.gcm").read_bytes()).hexdigest()==manifest["ciphertext_sha256"]
+          PY
+          xcrun swift "$GITHUB_WORKSPACE/scripts/glexgram-decrypt-source.swift" "$private/GlexGram-source.patch.gcm" "$private/feature.patch" "$private/manifest.json" >"$private/decrypt.log" 2>&1 || { echo 'Authenticated source staging failed.'; exit 1; }
+          unset GLEXGRAM_SOURCE_KEY_B64
+          python3 - "$GLEXGRAM_BUILD_CONFIGURATION" <<'PY'
+          import json,os,re,sys,pathlib
+          i,h,t=(os.environ.get(k,"") for k in ("API_ID","API_HASH","TEAM_ID"))
+          assert i.isdecimal() and int(i)>0 and re.fullmatch(r"[a-fA-F0-9]{32}",h)
+          t=t or "0000000000"
+          assert re.fullmatch(r"[A-Z0-9]{10}",t)
+          config={"bundle_id":"org.glexgram.client","api_id":i,"api_hash":h,"team_id":t,
+            "is_internal_build":"false","is_appstore_build":"false","appstore_id":"0",
+            "app_specific_url_scheme":"glexgram","premium_iap_product_id":"","enable_siri":False,"enable_icloud":False}
+          p=pathlib.Path(sys.argv[1]);p.write_text(json.dumps(config));p.chmod(0o600)
+          PY
+          unset API_ID API_HASH TEAM_ID
+          git clone --depth 1 --branch release-13.5 --single-branch https://github.com/TelegramMessenger/Telegram-iOS.git "$private/native" >"$private/source.log" 2>&1
+          cd "$private/native"
+          [[ "$(git rev-parse HEAD)" == 4334a025cfdfcbf10ed5d98d5f07914797e7c19f ]]
+          git apply --index --whitespace=nowarn "$private/feature.patch" >>"$private/source.log" 2>&1
+          [[ "$(git write-tree)" == "$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["tree"])' "$private/manifest.json")" ]]
+          rm -f "$private/feature.patch"
+          python3 GlexGramQA/test-webrtc-header-labels.py >"$private/webrtc-preflight.log" 2>&1 || { echo 'WebRTC header regression preflight failed.'; exit 1; }
+          python3 GlexGramQA/test-capture-primary-simulator-frame.py >"$private/display-preflight.log" 2>&1 || { echo 'Display regression preflight failed.'; exit 1; }
+          git submodule update --init --recursive --jobs 3 >>"$private/source.log" 2>&1
+          echo 'Pinned encrypted GlexGram 13.5 source authenticated.'
+      - name: Execute only native model XCTest with full private transcript
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          private="$RUNNER_TEMP/glexgram-private"
+          cd "$private/native"
+          export CCACHE_DIR="$private/ccache"
+          mkdir -p "$CCACHE_DIR"
+          printf '\nbuild --jobs=2\nbuild --//Telegram:disableProvisioningProfiles\nbuild --//Telegram:disableExtensions=false\ntest --cache_test_results=no\ntest --test_output=all\n' >> .bazelrc
+          printf 'build --action_env=PATH=/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin\nbuild --action_env=CCACHE_DIR=%s\nbuild --action_env=CCACHE_DISABLE=1\nbuild --repository_cache=%s\n' "$CCACHE_DIR" "$private/repository-cache" >> .bazelrc
+          mkdir -m 700 "$private/model-evidence" "$private/model-raw"
+          device="$(xcrun simctl list devices available -j | python3 -c 'import json,sys; print(next(x["name"] for k,v in json.load(sys.stdin)["devices"].items() if k.endswith(".iOS-27-1") for x in v if x.get("udid")==sys.argv[1] and x.get("isAvailable")))' "$GLEXGRAM_SIMULATOR_UDID")"
+          python3 GlexGramQA/configure-native-test-runner.py Telegram/BUILD build-system/bazel-rules/rules_apple/apple/testing/default_runner/ios_test_runner.template.sh "$private/model-raw" "$device" 27.1 NO
+          touch "$private/model-started"
+          rc=0
+          python3 -u build-system/Make/Make.py test --configurationPath "$GLEXGRAM_BUILD_CONFIGURATION" --xcodeManagedCodesigning --configuration debug_sim_arm64 --buildNumber 1 --target //Telegram:GlexGramLocalModelsTests > "$private/model-evidence/models.log" 2>&1 || rc=$?
+          testlog="bazel-testlogs/Telegram/GlexGramLocalModelsTests/test.log"
+          if [[ -f "$testlog" && "$testlog" -nt "$private/model-started" && ! -L "$testlog" ]]; then
+            cp "$testlog" "$private/model-evidence/test.log"
+          fi
+          gate=0
+          python3 "$GITHUB_WORKSPACE/scripts/verify-model-test-log.py" GlexGramQA/native-local-model-evidence.py "$private/model-evidence/models.log" "$private/model-evidence/local-models.json" "$rc" --test-log "$private/model-evidence/test.log" > "$private/model-evidence/verification.log" 2>&1 || gate=$?
+          printf '{"native_exit":%d,"evidence_gate_exit":%d,"scope":"local models only"}\n' "$rc" "$gate" > "$private/model-evidence/status.json"
+          # No raw app, source, or account identity in artifacts. All private logs encrypted.
+          (cd "$private/model-evidence" && /usr/bin/zip -q "$private/model-evidence.zip" ./*)
+          size="$(stat -f %z "$private/model-evidence.zip")"
+          [[ "$size" -le 1500000 ]]
+          "$GLEXGRAM_OPENSSL" cms -encrypt -binary -aes-256-gcm -in "$private/model-evidence.zip" -outform DER -out "$GLEXGRAM_ARTIFACT_OUTPUT/native-xctest-evidence.zip.cms" -recip "$GLEXGRAM_ARTIFACT_RECIPIENT" -keyopt rsa_padding_mode:oaep -keyopt rsa_oaep_md:sha256
+          [[ "$rc" == 0 && "$gate" == 0 ]] || { echo 'Native model verification failed. Sealed transcript retained.'; exit 1; }
+          echo 'All expected native model methods verified; UI not tested.'
+      - name: Verify only sealed outputs and budget before publishing
+        if: always()
+        id: artifact
+        env:
+          GLEXGRAM_PACKAGE_RESERVED_BYTES: "0"
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          out="$RUNNER_TEMP/glexgram-sealed"
+          if [[ ! -d "$out" ]]; then exit 0; fi
+          python3 - "$out" "$RUNNER_TEMP/glexgram-upload" "$GLEXGRAM_MAX_ARTIFACT_BYTES" "$GITHUB_OUTPUT" <<'PY'
+          import hashlib, os, pathlib, sys
+          root=pathlib.Path(sys.argv[1]); stage=pathlib.Path(sys.argv[2])
+          limit=min(2000000,int(sys.argv[3])); output=pathlib.Path(sys.argv[4])
+          assert 65536 < limit <= 400000000, "Invalid zero-cost upload cap"
+          assert root.is_dir() and not root.is_symlink() and not stage.exists() and not stage.is_symlink()
+          # Reserve space for the upload service's ZIP headers and the checksums.
+          reserved=int(os.environ.get("GLEXGRAM_PACKAGE_RESERVED_BYTES") or "0")
+          assert 0<=reserved<limit
+          budget=limit-reserved-65536
+          priority=(
+              "native-xctest-evidence.zip.cms",
+              "simulator-launch.png.cms",
+              "simulator-package-report.json.cms",
+              "simulator-package-error.log.cms",
+              "simulator-startup-error.log.cms",
+              "simulator-build-error.log.cms",
+              "GlexGram-simulator.app.zip.cms",
+          )
+          checksum_name="simulator-artifact-SHA256SUMS"
+          allowed=set(priority)|{checksum_name}
+          files={p.name:p for p in root.iterdir()}
+          if not files: raise SystemExit(0)
+          assert all(p.is_file() and not p.is_symlink() and name in allowed for name,p in files.items()), "Unsafe artifact output"
+          sealed={name:p for name,p in files.items() if name in priority}
+          assert sealed, "No encrypted artifacts"
+          # This verifies only the container header, exact DER length and the expected
+          # authenticated-enveloped-data OID. It is not a decryption or runtime result.
+          # The files are generated by the already pinned AES-256-GCM sealing commands.
+          auth_oid=bytes.fromhex("060b2a864886f70d0109100117")
+          def valid_cms_header(p):
+              size=p.stat().st_size
+              with p.open("rb") as f: header=f.read(32)
+              if len(header)<15 or header[0]!=0x30: return False
+              if header[1]<128: n=header[1]; off=2
+              else:
+                  count=header[1]&127
+                  if not 1<=count<=8 or len(header)<2+count: return False
+                  n=int.from_bytes(header[2:2+count],"big"); off=2+count
+                  if n<128 or header[2]==0:return False
+              return off+n==size and header[off:off+len(auth_oid)]==auth_oid
+          assert all(valid_cms_header(p) for p in sealed.values()), "Artifact is not a complete authenticated encrypted CMS container"
+          if reserved:
+              early=root.parent/"glexgram-package-upload"
+              assert early.is_dir() and not early.is_symlink()
+              # The reserved bytes are counted even if the upload action failed.
+              for name in list(sealed):
+                  if (early/name).is_file(): del sealed[name]
+              if not sealed: raise SystemExit(0)
+          stage.mkdir(mode=0o700)
+          selected=[]; skipped=[]; used=0
+          for name in priority:
+              if name not in sealed: continue
+              p=sealed[name]
+              extra=p.stat().st_size+64+2+len(name)+1
+              # Never publish an app without its successful package preflight report.
+              if (name=="GlexGram-simulator.app.zip.cms" and "simulator-package-report.json.cms" not in selected and not (reserved and (root.parent/"glexgram-package-upload"/"simulator-package-report.json.cms").is_file())) or used+extra>budget:
+                  skipped.append(name);continue
+              os.link(p,stage/name)  # same private runner filesystem; no duplicated package bytes
+              selected.append(name);used+=extra
+          if not selected:
+              print("No sealed evidence fits the approved upload cap.")
+              raise SystemExit(3)
+          with (stage/checksum_name).open("x") as f:
+              for name in selected:
+                  h=hashlib.sha256()
+                  with (stage/name).open("rb") as stream:
+                      for chunk in iter(lambda:stream.read(1024*1024),b""):h.update(chunk)
+                  f.write(h.hexdigest()+"  "+name+"\n")
+          assert sum(p.stat().st_size for p in stage.iterdir())<=budget
+          with output.open("a") as f:
+              f.write("ready=true\n")
+              f.write("partial="+("true" if skipped else "false")+"\n")
+          if skipped:
+              print("Upload cap or package-report gate excluded: "+", ".join(skipped)+". Partial encrypted evidence retained.")
+              raise SystemExit(3)
+          print("All sealed evidence fits the approved upload cap.")
+          PY
+      - name: Store only encrypted evidence for one day
+        if: always() && steps.artifact.outputs.ready == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: GlexGram-13.5-native-model-evidence-encrypted
+          path: ${{ runner.temp }}/glexgram-upload/
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error
+      - name: Clean private temporary workspace
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -n "${GLEXGRAM_SIMULATOR_UDID:-}" ]]; then xcrun simctl shutdown "$GLEXGRAM_SIMULATOR_UDID" >/dev/null 2>&1 || true; fi
+          rm -rf "$RUNNER_TEMP/glexgram-private" "$RUNNER_TEMP/glexgram-sealed" "$RUNNER_TEMP/glexgram-upload" "$RUNNER_TEMP/glexgram-package-upload"
